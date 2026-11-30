@@ -101,6 +101,33 @@ its source bits. Tree artifacts compose the encoding and navigation backend;
 the bounded root navigation index has a separate artifact. See
 [tree serialization and ownership](include/pixie/tree/README.md).
 
+### Binary artifacts
+
+`pixie::inspect_artifact(reader)` in `<pixie/artifact.h>` returns the kind,
+format version and total byte length without advancing the reader. The common
+header starts with eight ASCII signature bytes, followed by one numeric version
+byte, seven zero bytes and a little-endian 64-bit length including the header.
+
+| Object | Signature |
+| --- | --- |
+| BP, LOUDS, DFUDS and ForestCover trees | `PXBPTREE`, `PXLOTREE`, `PXDFTREE`, `PXFCTREE` |
+| Packed and monotone integer vectors | `PXINTVEC`, `PXMONVEC` |
+| Static permutation | `PXPERMUT` |
+| Baseline and compressed rank/select metadata | `PXRSBASE`, `PXRSCOMP` |
+| RmM B-tree and Cartesian hybrid B-tree RMQ | `PXRMMBTR`, `PXCHBRMQ` |
+| Wavelet tree and file archive | `PXWVTREE`, `PXARCHIV` |
+
+Typed readers also accept artifacts written by core v1.0.0. The common header
+uses format version 2 for `PXINTVEC` and `PXPERMUT`, and version 1 for the
+other signatures above.
+
+`pixie::StaticPermutation` in `<pixie/permutations/static_permutation.h>`
+accepts a span of source ordinals in destination order. For an associated
+array, `reordered[d] = original[p[d]]` and `p.inverse(s)` gives the new
+position of source row `s`. The artifact stores the forward map. Loading
+validates the bijection and builds its packed inverse. An identity map
+stores only its size.
+
 Pixie uses CTest for its internal suite:
 
 ```sh

@@ -302,7 +302,7 @@ struct RankSelectSampleLayout {
 RankSelectSampleLayout locate_rank_select_samples(
     std::span<const std::byte> artifact) {
   pixie::BinaryReader reader(artifact);
-  reader.skip(3 * sizeof(std::uint64_t));
+  reader.skip(24 + 3 * sizeof(std::uint64_t));
   RankSelectSampleLayout result;
   result.select1_begin = reader.read_size();
   result.select1_count = reader.read_size();
@@ -1891,7 +1891,7 @@ TEST(RankSelectSupportTest,
   EXPECT_EQ(full_reader.position(), 0u);
 
   std::vector<std::byte> bad_rank = valid;
-  overwrite_u64(bad_rank, 2 * sizeof(std::uint64_t),
+  overwrite_u64(bad_rank, 24 + 2 * sizeof(std::uint64_t),
                 original.rank(kBitCount) + 1);
   pixie::BinaryReader metadata_quick_reader(bad_rank);
   EXPECT_NO_THROW((void)pixie::RankSelectSupport<>::deserialize(
@@ -2008,43 +2008,43 @@ TEST(RankSelectSupportTest,
   };
 
   auto bad_padded_size = valid;
-  overwrite_u64(bad_padded_size, sizeof(std::uint64_t), 0);
+  overwrite_u64(bad_padded_size, 24 + sizeof(std::uint64_t), 0);
   expect_rejected(std::move(bad_padded_size));
 
   auto excessive_rank = valid;
-  overwrite_u64(excessive_rank, 2 * sizeof(std::uint64_t), kBitCount + 1);
+  overwrite_u64(excessive_rank, 24 + 2 * sizeof(std::uint64_t), kBitCount + 1);
   expect_rejected(std::move(excessive_rank));
 
   auto invalid_select1_begin = valid;
-  overwrite_u64(invalid_select1_begin, 3 * sizeof(std::uint64_t),
+  overwrite_u64(invalid_select1_begin, 24 + 3 * sizeof(std::uint64_t),
                 std::numeric_limits<std::uint64_t>::max());
   expect_rejected(std::move(invalid_select1_begin));
 
   auto missing_select1_samples = valid;
-  overwrite_u64(missing_select1_samples, 4 * sizeof(std::uint64_t), 0);
+  overwrite_u64(missing_select1_samples, 24 + 4 * sizeof(std::uint64_t), 0);
   expect_rejected(std::move(missing_select1_samples));
 
   auto invalid_select0_begin = valid;
-  overwrite_u64(invalid_select0_begin, 5 * sizeof(std::uint64_t),
+  overwrite_u64(invalid_select0_begin, 24 + 5 * sizeof(std::uint64_t),
                 std::numeric_limits<std::uint64_t>::max());
   expect_rejected(std::move(invalid_select0_begin));
 
   auto missing_select0_samples = valid;
-  overwrite_u64(missing_select0_samples, 6 * sizeof(std::uint64_t), 0);
+  overwrite_u64(missing_select0_samples, 24 + 6 * sizeof(std::uint64_t), 0);
   expect_rejected(std::move(missing_select0_samples));
 
   auto invalid_support = valid;
-  overwrite_u32(invalid_support, 7 * sizeof(std::uint64_t), 4);
+  overwrite_u32(invalid_support, 24 + 7 * sizeof(std::uint64_t), 4);
   expect_rejected(std::move(invalid_support));
 
   auto invalid_boolean = valid;
   overwrite_u32(invalid_boolean,
-                7 * sizeof(std::uint64_t) + sizeof(std::uint32_t), 2);
+                24 + 7 * sizeof(std::uint64_t) + sizeof(std::uint32_t), 2);
   expect_rejected(std::move(invalid_boolean));
 
   auto reversed_samples = valid;
   overwrite_u32(reversed_samples,
-                7 * sizeof(std::uint64_t) + sizeof(std::uint32_t), 1);
+                24 + 7 * sizeof(std::uint64_t) + sizeof(std::uint32_t), 1);
   expect_rejected(std::move(reversed_samples));
 }
 
@@ -2065,9 +2065,9 @@ TEST(RankSelectSupportTest, FullValidationChecksEverySampleMilestone) {
   const std::pair<std::size_t, std::uint64_t> changes[] = {
       {layout.storage_offset + (layout.select1_begin + 3) * kWord, 0},
       {layout.storage_offset + (layout.select0_begin + 3) * kWord, 0},
-      {4 * kWord,
+      {24 + 4 * kWord,
        1},  // Keep the initial sample and omit one-select milestones.
-      {6 * kWord,
+      {24 + 6 * kWord,
        1},  // Keep the initial sample and omit zero-select milestones.
   };
   for (const auto& [offset, value] : changes) {

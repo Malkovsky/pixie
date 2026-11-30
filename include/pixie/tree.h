@@ -18,6 +18,7 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -77,6 +78,15 @@ concept TreeNavigationView =
         current.for_each_child([](Node) {})
       } -> std::same_as<void>;
     };
+
+/// Identity numbering has no per-node storage.
+struct IdentityNumbering {
+  constexpr std::size_t operator[](std::size_t n) const { return n; }
+  constexpr std::size_t inverse(std::size_t n) const { return n; }
+};
+
+template <class TreeImpl, class PermutationImpl = IdentityNumbering>
+class OrderedTree;
 
 /**
  * @brief CRTP facade for rooted ordered trees.
@@ -310,8 +320,126 @@ class TreeBase {
   }
 
  private:
+  template <class, class>
+  friend class OrderedTree;
+  auto path_key(Node node) const { return impl().path_key_impl(node); }
+
   /** @brief Return this facade as its concrete CRTP implementation. */
   const Impl& impl() const { return static_cast<const Impl&>(*this); }
+};
+
+template <class Tree, class Perm>
+struct TreeTraits<OrderedTree<Tree, Perm>> {
+  using Node = std::size_t;
+  class NodeView {
+    using Owner = OrderedTree<Tree, Perm>;
+    friend Owner;
+    const Owner* owner_;
+    typename std::remove_cvref_t<Tree>::NodeView view_;
+    NodeView(const Owner& owner, Node n)
+        : owner_(&owner), view_(owner.delegate_.navigate(owner.native(n))) {}
+
+   public:
+    Node node() const { return number(); }
+    Node number() const { return owner_->perm_[view_.number()]; }
+    void reset(Node n) { view_.reset(owner_->native(n)); }
+    bool is_root() const { return view_.is_root(); }
+    bool is_leaf() const { return view_.is_leaf(); }
+    std::size_t degree() const { return view_.degree(); }
+    Node child(std::size_t i) const { return owner_->external(view_.child(i)); }
+    Node first_child() const { return owner_->external(view_.first_child()); }
+    Node parent() const { return owner_->external(view_.parent()); }
+    Node next_sibling() const { return owner_->external(view_.next_sibling()); }
+    bool is_last_child() const { return view_.is_last_child(); }
+    template <class Visitor>
+    void for_each_child(Visitor&& visit) const {
+      view_.for_each_child(
+          [this, &visit](auto h) { visit(owner_->external(h)); });
+    }
+  };
+};
+
+/// An ordered tree exposing dense external IDs. perm[native] gives the
+/// external ID. The delegate and permutation are stored by value unless
+/// explicitly instantiated with reference types that outlive the adapter.
+template <class TreeImpl, class PermutationImpl>
+class OrderedTree : public TreeBase<OrderedTree<TreeImpl, PermutationImpl>> {
+ public:
+  /// For a sized permutation, construction checks that it covers the tree.
+  explicit OrderedTree(TreeImpl tree, PermutationImpl perm = {})
+      : delegate_(std::forward<TreeImpl>(tree)),
+        perm_(std::forward<PermutationImpl>(perm)) {
+    validate_numbering();
+  }
+
+  /// Construct the delegate directly from its arguments, including immovable
+  /// trees.
+  template <class... Args>
+  OrderedTree(std::in_place_t, PermutationImpl perm, Args&&... args)
+      : delegate_(std::forward<Args>(args)...),
+        perm_(std::forward<PermutationImpl>(perm)) {
+    validate_numbering();
+  }
+  const auto& delegate() const { return delegate_; }
+  const auto& permutation() const { return perm_; }
+
+ private:
+  using Base = TreeBase<OrderedTree>;
+  friend Base;
+  using View = typename Base::NodeView;
+  friend View;
+  using Native = typename std::remove_cvref_t<TreeImpl>::Node;
+  TreeImpl delegate_;
+  [[no_unique_address]] PermutationImpl perm_;
+  Native native(std::size_t n) const {
+    return delegate_.find_by_number(perm_.inverse(n));
+  }
+  std::size_t external(Native h) const { return perm_[delegate_.number(h)]; }
+  std::size_t size_impl() const { return delegate_.size(); }
+  std::size_t root_impl() const { return external(delegate_.root()); }
+  std::size_t number_impl(std::size_t n) const { return n; }
+  std::size_t find_by_number_impl(std::size_t n) const { return n; }
+  auto path_key_impl(std::size_t n) const {
+    return delegate_.path_key(native(n));
+  }
+  View navigate_impl(std::size_t n) const { return View(*this, n); }
+  bool is_root_impl(std::size_t n) const {
+    return delegate_.is_root(native(n));
+  }
+  bool is_leaf_impl(std::size_t n) const {
+    return delegate_.is_leaf(native(n));
+  }
+  bool is_last_child_impl(std::size_t n) const {
+    return delegate_.is_last_child(native(n));
+  }
+  std::size_t degree_impl(std::size_t n) const {
+    return delegate_.degree(native(n));
+  }
+  std::size_t child_impl(std::size_t n, std::size_t i) const {
+    return external(delegate_.child(native(n), i));
+  }
+  std::size_t first_child_impl(std::size_t n) const {
+    return external(delegate_.first_child(native(n)));
+  }
+  std::size_t next_sibling_impl(std::size_t n) const {
+    return external(delegate_.next_sibling(native(n)));
+  }
+  std::size_t parent_impl(std::size_t n) const {
+    return external(delegate_.parent(native(n)));
+  }
+  template <class Visitor>
+  void for_each_child_impl(std::size_t n, Visitor&& visit) const {
+    delegate_.for_each_child(native(n), [&](Native h) { visit(external(h)); });
+  }
+
+  void validate_numbering() const {
+    if constexpr (!std::same_as<std::remove_cvref_t<PermutationImpl>,
+                                IdentityNumbering>) {
+      if (perm_.size() != delegate_.size()) {
+        throw std::invalid_argument("permutation size differs from tree size");
+      }
+    }
+  }
 };
 
 }  // namespace pixie::tree

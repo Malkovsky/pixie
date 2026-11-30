@@ -50,7 +50,7 @@ struct WaveletArtifactOffsets {
 WaveletArtifactOffsets locate_wavelet_artifact(
     std::span<const std::byte> artifact) {
   pixie::BinaryReader reader(artifact);
-  reader.skip(3 * sizeof(std::uint64_t));
+  reader.skip(4 * sizeof(std::uint64_t));
   const std::size_t alphabet_size = reader.position();
   const std::size_t alphabet_count = reader.read_size();
   const std::size_t data_size = reader.position();
@@ -75,6 +75,7 @@ WaveletArtifactOffsets locate_wavelet_artifact(
     nodes.push_back({parent, left_child, right_child, middle, 0});
 
     skip_storage();
+    reader.skip(24);
     nodes.back().rank_num_bits = reader.position();
     reader.skip(7 * sizeof(std::uint64_t) + 2 * sizeof(std::uint32_t));
     for (std::size_t storage = 0; storage < 3; ++storage) {

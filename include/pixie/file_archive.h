@@ -6,7 +6,7 @@
  */
 
 #include <pixie/detail/byte_histogram.h>
-#include <pixie/detail/serialization.h>
+#include <pixie/detail/serialization_frame.h>
 #include <pixie/storage/read_only_view.h>
 #include <pixie/wavelet_tree/index.h>
 
@@ -60,9 +60,9 @@ struct FileArchiveEntry {
 
 namespace file_archive_detail {
 
-inline constexpr std::array<std::uint8_t, 8> kMagic = {'P', 'I', 'X', 'A',
-                                                       'R', 'C', 'H', '1'};
-inline constexpr std::uint32_t kVersion = 5;
+inline constexpr std::array<std::uint8_t, 8> kLegacyMagic = {
+    'P', 'I', 'X', 'A', 'R', 'C', 'H', '1'};
+inline constexpr std::uint32_t kLegacyVersion = 5;
 inline constexpr std::size_t kHeaderBytes = 3 * sizeof(std::uint64_t);
 inline constexpr std::size_t kMetadataHeaderBytes =
     kHeaderBytes + 2 * sizeof(std::uint32_t) + 5 * sizeof(std::uint64_t);
@@ -191,9 +191,7 @@ template <class Impl>
 class FileArchiveBase {
  public:
   /** @brief Return the serialized file-archive format version. */
-  static constexpr std::uint32_t format_version() {
-    return file_archive_detail::kVersion;
-  }
+  static constexpr std::uint32_t format_version() { return 1; }
 
   /** @brief Return the number of archived entries. */
   std::size_t size() const { return impl().records_impl().size(); }
@@ -400,11 +398,8 @@ class FileArchiveIndex : public FileArchiveBase<FileArchiveIndex<Storage>>,
       throw std::invalid_argument(
           "File-archive serialization requires an aligned writer offset");
     }
-    const std::size_t begin = writer.size_bytes();
-    detail::write_magic(writer, file_archive_detail::kMagic);
-    writer.write_u32(file_archive_detail::kVersion);
-    writer.write_u32(0);
-    const std::size_t size_position = writer.write_u64_placeholder();
+    const auto begin =
+        detail::begin_frame(writer, pixie::ArtifactKind::kArchive);
     writer.write_u32(static_cast<std::uint32_t>(build_type_));
     writer.write_u32(0);
     writer.write_size(records_.size());
@@ -430,9 +425,7 @@ class FileArchiveIndex : public FileArchiveBase<FileArchiveIndex<Storage>>,
       throw std::logic_error("Cannot serialize an uninitialized file archive");
     }
     tree_->serialize(writer);
-    writer.align_to(alignof(std::uint64_t));
-    writer.patch_u64(size_position,
-                     static_cast<std::uint64_t>(writer.size_bytes() - begin));
+    detail::end_frame(writer, begin);
   }
 
   /**
@@ -454,16 +447,13 @@ class FileArchiveIndex : public FileArchiveBase<FileArchiveIndex<Storage>>,
             "Serialized file archive is not word aligned");
       }
     }
-    const std::size_t available = reader.remaining();
-    detail::require_magic(reader, file_archive_detail::kMagic);
-    if (reader.read_u32() != file_archive_detail::kVersion ||
-        reader.read_u32() != 0) {
-      throw std::invalid_argument("Incompatible serialized file archive");
-    }
-    const std::size_t artifact_size = detail::checked_artifact_size(
-        reader.read_u64(), file_archive_detail::kHeaderBytes, available);
-    BinaryReader payload = reader.read_subreader(
-        artifact_size - file_archive_detail::kHeaderBytes);
+    const bool current =
+        detail::has_signature(reader, pixie::ArtifactKind::kArchive);
+    auto payload =
+        current ? detail::read_frame(reader, pixie::ArtifactKind::kArchive)
+                : detail::read_legacy_frame(
+                      reader, file_archive_detail::kLegacyMagic,
+                      file_archive_detail::kLegacyVersion, 0);
 
     FileArchiveIndex result(LoadTag{});
     const std::uint32_t build_type = payload.read_u32();

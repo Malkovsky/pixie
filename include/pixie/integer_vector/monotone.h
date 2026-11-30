@@ -5,7 +5,7 @@
  * @brief Validated monotone adapters for immutable integer vectors.
  */
 
-#include <pixie/detail/serialization.h>
+#include <pixie/detail/serialization_frame.h>
 #include <pixie/integer_vector.h>
 #include <pixie/memory_usage.h>
 #include <pixie/serialization.h>
@@ -100,14 +100,10 @@ class MonotoneIntegerVector
       throw std::invalid_argument(
           "Monotone integer-vector serialization requires an aligned offset");
     }
-    const std::size_t artifact_begin = writer.size_bytes();
-    detail::write_magic(writer, kSerializationMagic);
-    writer.write_u32(kSerializationVersion);
-    writer.write_u32(0);
-    const std::size_t size_position = writer.write_u64_placeholder();
+    const auto artifact_begin =
+        detail::begin_frame(writer, pixie::ArtifactKind::kMonotoneVector);
     vector_.serialize(writer);
-    writer.patch_u64(size_position, static_cast<std::uint64_t>(
-                                        writer.size_bytes() - artifact_begin));
+    writer.patch_u64(artifact_begin + 16, writer.size_bytes() - artifact_begin);
   }
 
   /**
@@ -124,17 +120,13 @@ class MonotoneIntegerVector
     requires Deserializable<Vector, DeserializationValidation>
   {
     BinaryReader candidate = reader;
-    const std::size_t available_size = candidate.remaining();
-    detail::require_magic(candidate, kSerializationMagic);
-    if (candidate.read_u32() != kSerializationVersion ||
-        candidate.read_u32() != 0) {
-      throw std::invalid_argument(
-          "Incompatible serialized monotone integer vector");
-    }
-    const std::size_t artifact_size = detail::checked_artifact_size(
-        candidate.read_u64(), kSerializationHeaderBytes, available_size);
-    BinaryReader payload =
-        candidate.read_subreader(artifact_size - kSerializationHeaderBytes);
+    const bool current =
+        detail::has_signature(candidate, pixie::ArtifactKind::kMonotoneVector);
+    auto payload = current
+                       ? detail::read_frame(
+                             candidate, pixie::ArtifactKind::kMonotoneVector)
+                       : detail::read_legacy_frame(candidate, kLegacyMagic,
+                                                   kLegacyVersion, 0);
     Vector vector = Vector::deserialize(payload, validation);
     payload.require_zero_padding(0);
 
@@ -149,10 +141,9 @@ class MonotoneIntegerVector
  private:
   struct TrustedTag {};
 
-  inline static constexpr std::array<std::uint8_t, 8> kSerializationMagic = {
+  inline static constexpr std::array<std::uint8_t, 8> kLegacyMagic = {
       'P', 'X', 'M', 'O', 'N', 'O', 'V', '1'};
-  static constexpr std::uint32_t kSerializationVersion = 1;
-  static constexpr std::size_t kSerializationHeaderBytes = 24;
+  static constexpr std::uint32_t kLegacyVersion = 1;
 
   MonotoneIntegerVector(Vector vector, TrustedTag)
       : vector_(std::move(vector)) {}

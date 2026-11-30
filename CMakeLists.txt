@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.18)
-project(pixie)
+project(pixie VERSION 1.1.0)
 
 set(PIXIE_IS_TOP_LEVEL OFF)
 if (CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
@@ -372,7 +372,9 @@ if (PIXIE_TESTS)
 
     add_executable(serialization_tests
             src/tests/serialization_tests.cpp
-            src/tests/tree_serialization_tests.cpp)
+            src/tests/tree_serialization_tests.cpp
+            src/tests/runtime_adapter_tests.cpp
+            src/tests/artifact_tests.cpp)
     target_include_directories(serialization_tests
             PUBLIC include)
     target_link_libraries(serialization_tests

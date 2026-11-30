@@ -134,7 +134,8 @@ class ForestCoverTree : public TreeBase<ForestCoverTree> {
       }
       return sum;
     }
-    U find(U x) const {
+    // Return the bucket and the prefix already accumulated while locating it.
+    std::pair<U, U> locate(U x) const {
       size_t s = std::upper_bound(samples.begin(), samples.end(), x) -
                  samples.begin() - 1,
              i = s * 16;
@@ -142,8 +143,9 @@ class ForestCoverTree : public TreeBase<ForestCoverTree> {
       while (sum + 1 + delta[i] <= x) {
         sum += 1u + delta[i++];
       }
-      return i;
+      return {U(i), U(sum)};
     }
+    U find(U x) const { return locate(x).first; }
     size_t memory() const { return bytes(delta) + bytes(samples); }
   } sizes_, roots_;
   std::vector<uint64_t> stream_, keys_, ends_;
@@ -341,6 +343,14 @@ class ForestCoverTree : public TreeBase<ForestCoverTree> {
     if (base != size_ || order.size() != units || units > 1 + n / 128) {
       throw std::logic_error("ordinal cover");
     }
+    build_directory(sizes, roots, keys, ends);
+  }
+
+  void build_directory(const V& sizes,
+                       const V& roots,
+                       const V& keys,
+                       const V& ends) {
+    const auto units = sizes.size();
     sizes_.build(sizes);
     roots_.build(roots);
     portals_ = keys.size();
@@ -362,6 +372,144 @@ class ForestCoverTree : public TreeBase<ForestCoverTree> {
     for (size_t i = 0; i < ends_.size(); ++i) {
       rank_[i + 1] = rank_[i] + std::popcount(ends_[i]);
     }
+  }
+
+ public:
+  /// Store unit boundaries, portal groups and the concatenated native LOUDS
+  /// bits.
+  void serialize(BinaryWriter& writer) const {
+    const auto start =
+        pixie::detail::begin_frame(writer, ArtifactKind::kForestCoverTree);
+    writer.write_u32(size_);
+    writer.write_u32(unit_count());
+    writer.write_u32(portals_);
+    writer.write_u32(0);
+    for (size_t u = 0; u < unit_count(); ++u) {
+      writer.write_u8(sizes_.delta[u]);
+      writer.write_u8(roots_.delta[u]);
+    }
+    for (U p = 0; p < portals_; ++p) {
+      writer.write_u32(key(p));
+      writer.write_u32(end(p));
+    }
+    for (auto word : stream_) {
+      writer.write_u64(word);
+    }
+    pixie::detail::end_frame(writer, start);
+  }
+
+  static ForestCoverTree deserialize(
+      BinaryReader& reader,
+      DeserializationValidation = DeserializationValidation::kQuick) {
+    return ForestCoverTree(reader, [&](auto consumed) { reader = consumed; });
+  }
+
+  static ForestCoverTree deserialize(
+      std::span<const std::byte>& data,
+      DeserializationValidation = DeserializationValidation::kQuick) {
+    return ForestCoverTree(BinaryReader(data), [&](auto consumed) {
+      data = consumed.remaining_bytes();
+    });
+  }
+
+ private:
+  template <class Commit>
+  ForestCoverTree(BinaryReader candidate, Commit commit) {
+    auto body =
+        pixie::detail::read_frame(candidate, ArtifactKind::kForestCoverTree);
+    size_ = body.read_u32();
+    const U units = body.read_u32(), portals = body.read_u32();
+    const uint64_t words = (2ull * size_ + 63) / 64;
+    const uint64_t bytes = 2ull * units + 8ull * portals + 8 * words;
+    if (body.read_u32() || size_ == missing || size_ > SIZE_MAX / 32 ||
+        (size_ == 0) != (units == 0) || units > 1 + size_ / 128 ||
+        portals > units || body.remaining() != (bytes + 7) / 8 * 8) {
+      throw std::invalid_argument("Invalid ForestCover dimensions");
+    }
+    V sizes(units), roots(units), keys(portals), ends(portals);
+    uint64_t total = 0;
+    for (U u = 0; u < units; ++u) {
+      sizes[u] = 1u + body.read_u8();
+      roots[u] = 1u + body.read_u8();
+      total += sizes[u];
+      if (roots[u] > sizes[u] || (u == 0 && roots[u] != 1)) {
+        throw std::invalid_argument("Invalid ForestCover unit roots");
+      }
+    }
+    if (total != size_) {
+      throw std::invalid_argument("Invalid ForestCover unit sizes");
+    }
+    U next_unit = 1;
+    U owner = 0, base = 0;
+    for (U p = 0; p < portals; ++p) {
+      keys[p] = body.read_u32();
+      ends[p] = body.read_u32();
+      if (keys[p] >= size_ || (p && keys[p] <= keys[p - 1]) ||
+          ends[p] <= next_unit || ends[p] > units) {
+        throw std::invalid_argument("Invalid ForestCover portal group");
+      }
+      while (keys[p] >= base + sizes[owner]) {
+        base += sizes[owner++];
+      }
+      if (owner >= next_unit) {
+        throw std::invalid_argument("Invalid ForestCover portal parent");
+      }
+      next_unit = ends[p];
+    }
+    if (units && next_unit != units) {
+      throw std::invalid_argument("Missing ForestCover portal");
+    }
+    stream_.resize(words);
+    for (auto& word : stream_) {
+      word = body.read_u64();
+    }
+    body.require_zero_padding((8 - bytes % 8) % 8);
+    const unsigned used = 2ull * size_ % 64;
+    if (used && (stream_.back() >> used)) {
+      throw std::invalid_argument("Invalid ForestCover trailing bits");
+    }
+
+    // The super-root degree is explicit. The final node's zero delimiter is
+    // implicit.
+    uint64_t bit = 0;
+    U node = 0, portal_index = 0;
+    for (U u = 0; u < units; ++u) {
+      const uint64_t limit = bit + 2 * sizes[u];
+      auto degree = [&]() {
+        U value = 0;
+        while (bit < limit && ((stream_[bit / 64] >> (bit % 64)) & 1u)) {
+          ++value;
+          ++bit;
+        }
+        ++bit;
+        return value;
+      };
+      U discovered = degree();
+      if (discovered != roots[u]) {
+        throw std::invalid_argument("Invalid ForestCover super-root");
+      }
+      for (U i = 0; i < sizes[u]; ++i, ++node) {
+        if (i >= discovered || bit > limit) {
+          throw std::invalid_argument("Disconnected ForestCover unit");
+        }
+        const U children = degree();
+        if (portal_index < portals && keys[portal_index] == node) {
+          if (children) {
+            throw std::invalid_argument("Invalid ForestCover portal children");
+          }
+          ++portal_index;
+        }
+        discovered += children;
+      }
+      if (bit != limit + 1 || discovered != sizes[u]) {
+        throw std::invalid_argument("Invalid ForestCover topology");
+      }
+      bit = limit;
+    }
+    if (units) {
+      build_directory(sizes, roots, keys, ends);
+    }
+    commit(candidate);
   }
 
  public:
@@ -408,8 +556,8 @@ class ForestCoverTree : public TreeBase<ForestCoverTree> {
   }
   /// Inverse of number. Out-of-range ID throws out_of_range.
   Node find_by_number_impl(size_t id) const {
-    U u = sizes_.find(id);
-    return {u, U(id) - sizes_.at(u)};
+    const auto [unit, base] = sizes_.locate(id);
+    return {unit, U(id) - base};
   }
   /// Owning object plus vector capacity bytes, excluding allocator bookkeeping.
   size_t memory_usage_bytes_impl() const {
@@ -441,6 +589,13 @@ class ForestCoverTree : public TreeBase<ForestCoverTree> {
   NodeView navigate_impl(Node h) const { return {*this, h, info(h)}; }
   NodeView cached_view(Node h, detail::forest256::Forest256Cache& cache) const {
     return {*this, h, info(h, cache)};
+  }
+  NodeView cached_number_view(size_t id,
+                              detail::forest256::Forest256Cache& cache) const {
+    auto h = find_by_number(id);
+    return {*this, h,
+            cache.lookup(h.unit, 2ull * (id - h.local),
+                         1u + sizes_.delta[h.unit], h.local)};
   }
   bool is_root_impl(Node h) const {
     check(h);
@@ -687,6 +842,13 @@ class TreeTraversalContext<ForestCoverTree> {
   size_t inspect_path(Visit&& visit, Inspect&& inspect, Choose&& choose);
   /// Cached navigation has the same semantics as the bound tree's facade.
   /// Invalid numerical coordinates throw out_of_range.
+  /// Resolve an ordinal once and reuse its unit offset for decoding the row.
+  ForestCoverTree::NodeView navigate_by_number(size_t id) {
+    if (!t_) {
+      throw std::logic_error("unbound context");
+    }
+    return t_->cached_number_view(id, cache_);
+  }
   size_t degree(Node h) { return view(h).degree(); }
   bool is_leaf(Node h) { return view(h).is_leaf(); }
   Node child(Node h, size_t k) { return view(h).child(k); }

@@ -20,8 +20,10 @@ input IDs when parents precede children; otherwise they build a preorder index
 once at construction. The original handles and numbering stay unchanged.
 
 `ForestCoverTree` stores disjoint forests of up to 256 nodes. Its IDs are in
-unit order, then breadth-first within each unit. It does not expose a single
-BP/DFUDS/LOUDS encoding, a borrowing whole-tree view, or serialization. Direct
+unit order, then breadth-first within each unit. Its `PXFCTREE` artifact stores
+the unit sizes, root counts, portal groups and concatenated LOUDS bits. Loading
+validates the topology and rebuilds the lookup directories. Unit and local
+node numbers survive a round trip. Direct
 navigation needs no persistent cache. For repeated walks, a forest traversal
 context owns decoded slots and optionally borrows a root index:
 
@@ -76,7 +78,7 @@ behavior. Moved-from trees may only be destroyed or assigned.
 For these encodings, `encoding_words()` exposes a read-only span of complete encoding words.
 `encoding_owned_bytes()` reports allocation bytes (zero for a view), and
 `memory_usage_bytes()` includes owned encoding and backend allocations.
-Trees serialize their encoding, node count and nested navigation backend as one
+BP, DFUDS and LOUDS serialize their encoding, node count and nested navigation backend as one
 versioned artifact. `RmMBTree` and compressed rank/select also serialize
 independently; their artifacts exclude the encoding they borrow. The original
 baseline rank/select serialization remains supported.
@@ -244,3 +246,43 @@ None is required to navigate a promoted tree.
 The forest decoder, its slot cache and the event decoders under `tree/detail`
 are implementation details. The adjacency-list and pointer trees under
 `include/references` are comparison implementations, not promoted encodings.
+
+## Navigation with external node IDs
+
+`pixie::tree::OrderedTree` in `<pixie/tree.h>` stores a concrete tree and an
+optional permutation by value. Its handles are dense integer IDs. The default
+identity numbering uses the delegate’s native ordinals and has no per-node
+storage. Use the in-place constructor for an immovable delegate such as
+`ForestCoverTree`. With a permutation, `perm[native]` gives the external ID. Child
+indices still follow the original sibling order.
+
+```cpp
+pixie::tree::OrderedTree tree(std::move(bp_tree), std::move(permutation));
+auto root = tree.root();
+auto view = tree.navigate(root);
+```
+
+`<pixie/adapters/tree.h>` provides runtime encoding selection for artifact
+loaders. `RuntimeTree::with_permutation(p)` shares the underlying tree and
+exposes source IDs for direct navigation, contexts, and inspection results.
+Serialization writes the native tree. The permutation has its own artifact.
+
+## Navigation by node number
+
+`pixie::adapters::RuntimeTree::traversal_context()` returns an independent reader that retains
+the tree backing. Its `root`, `degree`, `child`, `children`, `parent`, and
+`path` methods use the same native ordinals as the tree. Reuse one reader for
+a query stream. A single-pass walk can request `NavigationUse::kSinglePass`
+to skip repeated-query microtree probes.
+
+BP and DFUDS readers probe a 256-bit window after repeated navigation at one
+node or during a descent. A complete subtree can be retained for local
+navigation. ForestCover readers reuse native decoder slots. A zero-byte
+budget disables retained parts. `scan(n)` returns a detached inspection
+snapshot and leaves the reader cache untouched. `fetch(n)` tries to retain
+the selected part. The cache budget covers retained payload, separately
+from a caller-held snapshot, the tree and transient decoding scratch.
+
+`root_navigation_index(bytes)` builds a bounded root-connected prefix with
+ordinal lookup. A context can attach an index from the same tree. Mapped
+storage and shared indexes remain alive while a context uses them.

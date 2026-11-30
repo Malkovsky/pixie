@@ -134,7 +134,7 @@ class RmMBTree
   void serialize_impl(BinaryWriter& writer) const
     requires Serializable<RankSelect>
   {
-    const auto begin = detail::begin_frame(writer, kSerializationTag);
+    const auto begin = detail::begin_frame(writer, ArtifactKind::kRmMBTree);
     writer.write_size(HighCacheLines);
     writer.write_size(LowFanout);
     writer.write_size(bit_count_);
@@ -176,7 +176,8 @@ class RmMBTree
                             DeserializationValidation>
   {
     auto candidate = reader;
-    auto payload = detail::read_frame(candidate, kSerializationTag);
+    auto payload = detail::read_frame(candidate, ArtifactKind::kRmMBTree,
+                                      kSerializationTag);
     if (payload.read_size() != HighCacheLines ||
         payload.read_size() != LowFanout) {
       throw std::invalid_argument("Incompatible RmMBTree fanouts");

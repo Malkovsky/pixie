@@ -105,7 +105,8 @@ class RankSelectSupportCompressed
    * @details Template sampling parameters are recorded and must match on load.
    */
   void serialize_impl(BinaryWriter& writer) const {
-    const auto begin = detail::begin_frame(writer, kSerializationTag);
+    const auto begin =
+        detail::begin_frame(writer, ArtifactKind::kCompressedRankSelect);
     writer.write_size(SampleFrequency);
     writer.write_size(SearchThreshold);
     writer.write_size(num_bits_);
@@ -134,7 +135,8 @@ class RankSelectSupportCompressed
     requires detail::compressed::MutableMetadataStorage<MetadataStorage>
   {
     auto candidate = reader;
-    auto payload = detail::read_frame(candidate, kSerializationTag);
+    auto payload = detail::read_frame(
+        candidate, ArtifactKind::kCompressedRankSelect, kSerializationTag);
     if (payload.read_size() != SampleFrequency ||
         payload.read_size() != SearchThreshold) {
       throw std::invalid_argument(

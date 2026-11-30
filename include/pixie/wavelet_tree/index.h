@@ -1,7 +1,7 @@
 #pragma once
 
 #include <pixie/detail/byte_histogram.h>
-#include <pixie/detail/serialization.h>
+#include <pixie/detail/serialization_frame.h>
 #include <pixie/packed_bit_builder.h>
 #include <pixie/rank_select/support.h>
 #include <pixie/wavelet_tree.h>
@@ -37,10 +37,9 @@ class WaveletTreeIndex
  private:
   using node_index_t = size_t;
   static constexpr node_index_t npos = std::numeric_limits<node_index_t>::max();
-  static constexpr std::array<std::uint8_t, 8> kSerializationMagic = {
+  static constexpr std::array<std::uint8_t, 8> kLegacyMagic = {
       'P', 'X', 'W', 'A', 'V', 'E', 'T', '\0'};
-  static constexpr std::uint32_t kSerializationVersion = 5;
-  static constexpr std::size_t kSerializationHeaderBytes = 24;
+  static constexpr std::uint32_t kLegacyVersion = 5;
 #if defined(__APPLE__) && defined(__aarch64__)
   static constexpr std::size_t kByteConstructionBlockSize = 16 * 1024;
 #else
@@ -988,11 +987,9 @@ class WaveletTreeIndex
       throw std::invalid_argument(
           "Wavelet-tree serialization requires an aligned writer offset");
     }
-    const std::size_t artifact_begin = writer.size_bytes();
-    detail::write_magic(writer, kSerializationMagic);
-    writer.write_u32(kSerializationVersion);
-    writer.write_u32(std::numeric_limits<Symbol>::digits);
-    const std::size_t artifact_size_position = writer.write_u64_placeholder();
+    const auto artifact_begin =
+        detail::begin_frame(writer, pixie::ArtifactKind::kWaveletTree);
+    writer.write_u64(std::numeric_limits<Symbol>::digits);
 
     writer.write_size(alphabet_size_);
     writer.write_size(data_size_);
@@ -1008,13 +1005,7 @@ class WaveletTreeIndex
       writer.write_size(idx);
     }
 
-    const std::size_t unpadded_size = writer.size_bytes() - artifact_begin;
-    writer.write_zeros(
-        (sizeof(std::uint64_t) - unpadded_size % sizeof(std::uint64_t)) %
-        sizeof(std::uint64_t));
-    writer.patch_u64(
-        artifact_size_position,
-        static_cast<std::uint64_t>(writer.size_bytes() - artifact_begin));
+    detail::end_frame(writer, artifact_begin);
   }
 
   /**
@@ -1049,17 +1040,16 @@ class WaveletTreeIndex
             "Serialized wavelet-tree artifact is not word aligned");
       }
     }
-    const std::size_t available_size = candidate.remaining();
-    detail::require_magic(candidate, kSerializationMagic);
-    if (candidate.read_u32() != kSerializationVersion ||
-        candidate.read_u32() != std::numeric_limits<Symbol>::digits) {
-      throw std::invalid_argument(
-          "Incompatible serialized wavelet-tree artifact");
+    const bool current =
+        detail::has_signature(candidate, pixie::ArtifactKind::kWaveletTree);
+    auto payload =
+        current
+            ? detail::read_frame(candidate, pixie::ArtifactKind::kWaveletTree)
+            : detail::read_legacy_frame(candidate, kLegacyMagic, kLegacyVersion,
+                                        std::numeric_limits<Symbol>::digits);
+    if (current && payload.read_u64() != std::numeric_limits<Symbol>::digits) {
+      throw std::invalid_argument("Invalid wavelet symbol width");
     }
-    const std::size_t artifact_size = detail::checked_artifact_size(
-        candidate.read_u64(), kSerializationHeaderBytes, available_size);
-    BinaryReader payload =
-        candidate.read_subreader(artifact_size - kSerializationHeaderBytes);
 
     WaveletTreeIndex result;
     result.alphabet_size_ = payload.read_size();

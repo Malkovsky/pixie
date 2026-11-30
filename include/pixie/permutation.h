@@ -2,9 +2,9 @@
 
 /**
  * @file permutation.h
- * @brief Lightweight permutation CRTP contract.
- * @details Include pixie/permutations/permutation.h for the owning
- * implementation.
+ * @brief CRTP contracts for immutable and mutable permutations.
+ * @details Include <pixie/permutations/static_permutation.h> for the immutable
+ * mapping or <pixie/permutations/permutation.h> for the mutable permutation.
  */
 
 #include <pixie/sequence_options.h>
@@ -15,6 +15,58 @@
 #include <type_traits>
 
 namespace pixie {
+/**
+ * @brief Immutable bijection between two zero-based orderings of the same
+ * items.
+ * @details Both orderings have the domain <tt>[0, size())</tt>. To reorder
+ * an array, assign <tt>reordered[d] = original[p[d]]</tt>. The inverse maps
+ * each source position back to its destination, so <tt>p.inverse(p[d]) ==
+ * d</tt>.
+ *
+ * @tparam Impl Concrete type derived from StaticPermutationBase<Impl>.
+ * It supplies the following const member functions, each returning
+ * <tt>std::size_t</tt>. Private hooks grant the facade friendship.
+ * - <tt>size_impl() const</tt> returns the number of items. Its exception
+ *   specification propagates to size().
+ * - <tt>source_impl(std::size_t d) const</tt> returns the source ordinal
+ *   at destination @c d and throws @c std::out_of_range if <tt>d >=
+ * size()</tt>.
+ * - <tt>destination_impl(std::size_t s) const</tt> returns the destination
+ *   of source @c s and throws @c std::out_of_range if <tt>s >= size()</tt>.
+ */
+template <class Impl>
+class StaticPermutationBase {
+ public:
+  /** @brief Return the number of positions in each ordering.
+   * @return The common domain size, or zero for an empty permutation.
+   */
+  std::size_t size() const noexcept(noexcept(derived().size_impl())) {
+    return derived().size_impl();
+  }
+  /** @brief Look up the original position of an item in the reordered data.
+   * @param destination Zero-based position in the destination ordering.
+   * @return The corresponding source position in <tt>[0, size())</tt>.
+   * @throws std::out_of_range if <tt>destination >= size()</tt>.
+   */
+  std::size_t operator[](std::size_t destination) const {
+    return derived().source_impl(destination);
+  }
+  /** @brief Look up the new position of an item from the original data.
+   * @param source Zero-based position in the source ordering.
+   * @return The unique destination @c d such that <tt>(*this)[d] ==
+   * source</tt>.
+   * @throws std::out_of_range if <tt>source >= size()</tt>.
+   */
+  std::size_t inverse(std::size_t source) const {
+    return derived().destination_impl(source);
+  }
+
+ private:
+  const Impl& derived() const noexcept {
+    return static_cast<const Impl&>(*this);
+  }
+};
+
 /**
  * @brief CRTP contract for exclusively owned permutations of [0,size()).
  * @details Construction is identity-only; reads are checked and immutable.
