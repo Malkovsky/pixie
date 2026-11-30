@@ -11,11 +11,20 @@ namespace pixie {
 class StaticPermutation : public StaticPermutationBase<StaticPermutation>,
                           public SerializationBase<StaticPermutation> {
  public:
+  /// Construct the empty permutation.
   StaticPermutation() = default;
+  /// Construct the identity on <tt>[0, size)</tt> without allocating map
+  /// entries.
   static StaticPermutation identity(size_t size) {
     return StaticPermutation(size);
   }
 
+  /** @brief Build an owning permutation from source ordinals in destination
+   * order.
+   * @param forward Each value in <tt>[0, forward.size())</tt> occurs once.
+   * The caller may release or modify the input after construction.
+   * @throws std::invalid_argument if an ordinal is repeated or out of range.
+   */
   explicit StaticPermutation(std::span<const uint64_t> forward)
       : size_(forward.size()) {
     for (size_t i = 0; i < size_; ++i) {
