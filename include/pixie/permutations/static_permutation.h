@@ -71,7 +71,7 @@ class StaticPermutation : public StaticPermutationBase<StaticPermutation>,
  private:
   friend class StaticPermutationBase<StaticPermutation>;
   explicit StaticPermutation(size_t size) : size_(size) {}
-  size_t size_impl() const { return size_; }
+  size_t size_impl() const noexcept { return size_; }
   size_t source_impl(size_t i) const {
     if (i >= size_) {
       throw std::out_of_range("Permutation destination");

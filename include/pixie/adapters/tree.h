@@ -92,6 +92,9 @@ class RuntimeTree : private RuntimeNumbering {
       return query(tree::OrderedTree<const T&>(model.tree));
     });
   }
+  bool shares_model(const RuntimeTree& other) const noexcept {
+    return data_ == other.data_;
+  }
   size_t native_degree(size_t n) const {
     return visit([&](const auto& model) {
       return model.tree.degree(model.tree.find_by_number(n));
@@ -170,7 +173,7 @@ class RuntimeTree : private RuntimeNumbering {
   void serialize(BinaryWriter& w) const {
     visit([&](auto& m) { m.tree.serialize(w); });
   }
-  size_t size() const {
+  size_t size() const noexcept {
     return visit([](auto& m) { return m.tree.size(); });
   }
   std::optional<size_t> root() const {

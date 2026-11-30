@@ -130,6 +130,17 @@ TEST(ArtifactSerialization, StaticPermutationValidatesBothDirections) {
   forward[1] = 4;
   EXPECT_THROW((void)StaticPermutation{forward}, std::invalid_argument);
 }
+// Both entry points commit the cursor only after validating the complete tree.
+void expect_invalid_forest(const std::vector<std::byte>& bytes) {
+  using Forest = pixie::tree::ForestCoverTree;
+  pixie::BinaryReader reader(bytes);
+  EXPECT_THROW(Forest::deserialize(reader), std::invalid_argument);
+  EXPECT_EQ(reader.position(), 0u);
+  std::span<const std::byte> remaining(bytes);
+  EXPECT_THROW(Forest::deserialize(remaining), std::invalid_argument);
+  EXPECT_EQ(remaining.size(), bytes.size());
+}
+
 TEST(ArtifactSerialization, ForestCoverPreservesUnitAndLocalNumbers) {
   using namespace pixie;
   using BP = tree::BPTree<Rmm>;
@@ -157,10 +168,7 @@ TEST(ArtifactSerialization, ForestCoverPreservesUnitAndLocalNumbers) {
     }
     auto bad = bytes;
     bad[24] ^= std::byte{1};
-    BinaryReader damaged(bad);
-    EXPECT_THROW(tree::ForestCoverTree::deserialize(damaged),
-                 std::invalid_argument);
-    EXPECT_EQ(damaged.position(), 0u);
+    expect_invalid_forest(bad);
   }
 }
 
@@ -202,18 +210,15 @@ TEST(ArtifactSerialization, ForestCoverRejectsBrokenLinksAndEncoding) {
   for (size_t offset : std::array<size_t, 5>{36, 41, key, key + 4, stream}) {
     auto bytes = original;
     bytes[offset] = std::byte{255};
-    std::span<const std::byte> remaining(bytes);
-    EXPECT_THROW(Forest::deserialize(remaining), std::invalid_argument)
-        << offset;
-    EXPECT_EQ(remaining.size(), bytes.size());
+    SCOPED_TRACE(offset);
+    expect_invalid_forest(bytes);
   }
   std::span<const std::byte> remaining(original);
   // Leave the last child unit without a portal.
   ASSERT_GT(units, 2u);
   auto missing = original;
   missing[key + 4] = static_cast<std::byte>(units - 1);
-  pixie::BinaryReader short_group(missing);
-  EXPECT_THROW(Forest::deserialize(short_group), std::invalid_argument);
+  expect_invalid_forest(missing);
   auto loaded = Forest::deserialize(remaining);
   EXPECT_TRUE(remaining.empty());
   EXPECT_EQ(loaded.degree(loaded.root()), n - 1);
@@ -257,9 +262,7 @@ TEST(ArtifactSerialization, RejectsInvalidForestUnitTopology) {
   for (auto invalid : {0x55, 0x11, 0x35}) {
     auto bad = bytes;
     bad[42] = static_cast<std::byte>(invalid);
-    BinaryReader reader(bad);
-    EXPECT_THROW(ForestCoverTree::deserialize(reader), std::invalid_argument);
-    EXPECT_EQ(reader.position(), 0u);
+    expect_invalid_forest(bad);
   }
   // Redirect the first portal to node zero, which already has an in-unit child.
   OrderedAdjacency::Rows rows(600);
@@ -271,9 +274,17 @@ TEST(ArtifactSerialization, RejectsInvalidForestUnitTopology) {
   const size_t first_key = 40 + 2 * multi.unit_count();
   ASSERT_GT(multi.unit_count(), 1u);
   std::fill_n(bad_portal.begin() + first_key, 4, std::byte{0});
-  BinaryReader portal_child(bad_portal);
-  EXPECT_THROW(ForestCoverTree::deserialize(portal_child),
-               std::invalid_argument);
+  expect_invalid_forest(bad_portal);
+
+  // The first unit must have a single root. Later portals must increase.
+  auto bad_roots = save(multi);
+  bad_roots[41] = std::byte{1};
+  expect_invalid_forest(bad_roots);
+  ASSERT_GT(multi.unit_count(), 2u);
+  auto duplicate_key = save(multi);
+  std::copy_n(duplicate_key.begin() + first_key, 4,
+              duplicate_key.begin() + first_key + 8);
+  expect_invalid_forest(duplicate_key);
 
   TreeTraversalContext<ForestCoverTree> context(chain);
   auto moved = std::move(context);

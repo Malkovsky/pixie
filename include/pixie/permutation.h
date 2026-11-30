@@ -19,7 +19,9 @@ namespace pixie {
 template <class Impl>
 class StaticPermutationBase {
  public:
-  std::size_t size() const { return derived().size_impl(); }
+  std::size_t size() const noexcept(noexcept(derived().size_impl())) {
+    return derived().size_impl();
+  }
   std::size_t operator[](std::size_t destination) const {
     return derived().source_impl(destination);
   }
@@ -28,7 +30,9 @@ class StaticPermutationBase {
   }
 
  private:
-  const Impl& derived() const { return static_cast<const Impl&>(*this); }
+  const Impl& derived() const noexcept {
+    return static_cast<const Impl&>(*this);
+  }
 };
 
 /**

@@ -61,8 +61,8 @@ class OrdinalPart {
     decoder.walk(visit, child);
     return result;
   }
-  const std::vector<Row>& rows() const { return rows_; }
-  const Row* find(size_t n) const {
+  const std::vector<Row>& rows() const noexcept { return rows_; }
+  const Row* find(size_t n) const noexcept {
     if (rows_.empty() || n < rows_.front().node || n > rows_.back().node) {
       return nullptr;
     }
@@ -78,7 +78,7 @@ class OrdinalPart {
   std::span<const size_t> children(const Row& row) const {
     return std::span<const size_t>(children_).subspan(row.first, row.count);
   }
-  size_t bytes() const {
+  size_t bytes() const noexcept {
     return rows_.capacity() * sizeof(Row) +
            children_.capacity() * sizeof(size_t);
   }
@@ -115,7 +115,7 @@ class RuntimeInspection {
                     tree::ForestUnitPart unit)
       : tree_(tree), data_(ForestSnapshot{base, std::move(unit)}) {}
   const RuntimeTree& source_tree() const { return tree_; }
-  size_t root_count() const {
+  size_t root_count() const noexcept {
     if (auto f = std::get_if<ForestSnapshot>(&data_)) {
       return f->unit.root_count();
     }
@@ -172,7 +172,7 @@ class RuntimeInspection {
   }
 
  public:
-  size_t size() const {
+  size_t size() const noexcept {
     if (auto f = std::get_if<ForestSnapshot>(&data_)) {
       return f->unit.size();
     }
@@ -248,7 +248,8 @@ class RuntimeRootIndex {
       row.first = children.size();
       row.count = degree;
       row.complete = true;
-      for (auto c : tree.children(row.node)) {
+      const auto siblings = tree.children(row.node);
+      for (auto c : siblings) {
         children.push_back(c);
         rows.push_back({c, row.node, 0, 0, false});
       }
@@ -277,7 +278,8 @@ class RuntimeTraversalContext : private RuntimeNumbering {
   unsigned descent_cooldown_ = 0;
   size_t candidate_degree_ = SIZE_MAX;
 
-  const OrdinalPart* lookup(size_t n, const OrdinalPart::Row*& row) const {
+  const OrdinalPart* lookup(size_t n,
+                            const OrdinalPart::Row*& row) const noexcept {
     if ((row = part_.find(n))) {
       return &part_;
     }
@@ -315,19 +317,19 @@ class RuntimeTraversalContext : private RuntimeNumbering {
                     use == NavigationUse::kQueries &&
                     (tree.encoding() == "bp" || tree.encoding() == "dfuds")) {
     permutation_ = tree.permutation_;
-    if (index_ && tree_.data_ != index_->tree_.data_) {
+    if (index_ && !tree_.shares_model(index_->tree_)) {
       throw std::invalid_argument("root index belongs to another tree");
     }
     if (auto p = std::get_if<RuntimeTree::Ptr<FC>>(&tree_.data_)) {
       forest_ = &(*p)->tree;
-      if (forest_->size()) {
+      if (tree_.size()) {
         const size_t slots =
             std::min(forest_->unit_count(), budget_ / Reader::slot_bytes());
         reader_.emplace(*forest_, slots * Reader::slot_bytes());
       }
     }
   }
-  size_t size() const { return tree_.size(); }
+  size_t size() const noexcept { return tree_.size(); }
   auto root() const { return external(tree_.root()); }
   size_t allocated_bytes() const {
     return reader_ ? reader_->allocated_bytes() : part_.bytes();

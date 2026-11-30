@@ -98,6 +98,7 @@ TEST(RuntimeAdapter, MicrotreeMissKeepsRetainedSubtreeAndScanIsDetached) {
     EXPECT_THROW(part->degree(389), std::out_of_range);
     EXPECT_FALSE(context.fetch(0));
     EXPECT_EQ(context.path(399, 390).size(), 10u);
+    EXPECT_EQ(context.path(390, 389), (Nodes{390, 389}));
     EXPECT_EQ(context.parent(390), 389u);
     ASSERT_TRUE(context.fetch(340));
     EXPECT_EQ(part->size(), 10u);
@@ -117,6 +118,7 @@ TEST(RuntimeAdapter, SparseRootIndexFallsBackAcrossPrefixBoundary) {
   EXPECT_EQ(context.degree(0), 1u);
   EXPECT_EQ(context.parent(2), 0u);
   EXPECT_EQ(context.path(2, 1), (Nodes{2, 0, 3, 1}));
+  EXPECT_EQ(context.path(1, 2), (Nodes{1, 3, 0, 2}));
   EXPECT_EQ(tree.root_navigation_index(0)->allocated_bytes(), 0u);
 }
 
@@ -266,6 +268,8 @@ TEST_F(ArtifactFileTest, LoadedTreesRetainBackingAcrossReplacement) {
     for (auto mode : {"ram", "mmap"}) {
       const auto loaded = ArtifactFile(path, mode).tree();
       EXPECT_EQ(loaded.encoding(), encoding);
+      EXPECT_THROW(ArtifactFile(path, mode).permutation(),
+                   std::invalid_argument);
       auto p = ArtifactFile(permutation, mode).permutation();
       EXPECT_EQ(p[*loaded.root()], 3u);
       EXPECT_THROW(ArtifactFile(permutation, mode).tree(),

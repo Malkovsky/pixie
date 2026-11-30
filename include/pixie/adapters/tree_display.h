@@ -15,83 +15,19 @@ struct TreeTextStyle {
   std::string_view root, node, omitted, connector, reset;
 };
 
-/// Write a breadth-limited subtree. Both root and labels use the supplied
-/// numbering.
-template <class Reader>
-  requires(std::same_as<Reader, RuntimeTraversalContext> ||
-           std::same_as<Reader, const RuntimeInspection>)
-void write_tree_display(std::ostream& out,
-                        Reader& tree,
-                        TreeDisplayFormat format,
-                        std::optional<size_t> root = {},
-                        size_t max_nodes = 50,
-                        TreeTextStyle style = {}) {
-  if (!max_nodes) {
-    throw std::invalid_argument("max_nodes must be positive");
-  }
-  constexpr bool is_part = std::same_as<Reader, const RuntimeInspection>;
-  struct Node {
-    std::optional<size_t> id;
-    std::string label;
-    size_t first = 0, end = 0;
-    size_t width = 0, center = 0, offset = 0, children_offset = 0;
-  };
-  std::vector<Node> nodes;
-  auto append = [&](size_t id) {
-    auto label = std::to_string(id);
-    if constexpr (is_part) {
-      if (format == TreeDisplayFormat::kText && !tree.children_complete(id)) {
-        label += '*';
-      }
-    }
-    nodes.push_back({id, std::move(label)});
-  };
-  size_t remaining = max_nodes;
-  if constexpr (is_part) {
-    if (root) {
-      append(*root);
-      --remaining;
-    } else {
-      auto count = std::min(tree.root_count(), remaining);
-      for (size_t i = 0; i < count; ++i) {
-        append(tree.node_at(i));
-      }
-      remaining -= count;
-      if (count < tree.root_count()) {
-        nodes.push_back({{}, "..."});
-      }
-    }
-  } else {
-    if (root && *root >= tree.size()) {
-      throw std::out_of_range("Invalid subtree root");
-    }
-    if (!root) {
-      root = tree.root();
-    }
-    if (root) {
-      append(*root);
-      --remaining;
-    }
-  }
-  const auto root_count = nodes.size();
-  for (size_t i = 0; i < nodes.size(); ++i) {
-    const auto id = nodes[i].id;
-    if (!id) {
-      continue;
-    }
-    const size_t degree = tree.degree(*id);
-    const size_t count = std::min(degree, remaining);
-    nodes[i].first = nodes.size();
-    for (size_t j = 0; j < count; ++j) {
-      append(tree.child(*id, j));
-    }
-    if (count < degree) {
-      nodes.push_back({{}, "..."});
-    }
-    nodes[i].end = nodes.size();
-    remaining -= count;
-  }
-
+namespace detail {
+struct DisplayNode {
+  std::optional<size_t> id;
+  std::string label;
+  bool incomplete = false;
+  size_t first = 0, end = 0;
+  size_t width = 0, center = 0, offset = 0, children_offset = 0;
+};
+inline void render_tree_display(std::ostream& out,
+                                std::vector<DisplayNode>& nodes,
+                                size_t root_count,
+                                TreeDisplayFormat format,
+                                TreeTextStyle style) {
   if (format == TreeDisplayFormat::kDot) {
     out << "digraph tree {\n  graph [ordering=out];\n  node [shape=circle];\n";
     for (size_t i = 0; i < nodes.size(); ++i) {
@@ -103,10 +39,8 @@ void write_tree_display(std::ostream& out,
         continue;
       }
       out << "  n" << n.label << " [label=\"" << n.label << '"';
-      if constexpr (is_part) {
-        if (!tree.children_complete(*n.id)) {
-          out << ", style=dashed, color=\"red\", penwidth=2";
-        }
+      if (n.incomplete) {
+        out << ", style=dashed, color=\"red\", penwidth=2";
       }
       out << "];\n";
       for (size_t j = n.first; j < n.end; ++j) {
@@ -199,6 +133,84 @@ void write_tree_display(std::ostream& out,
     first = end;
     end = next;
   }
+}
+}  // namespace detail
+
+/// Write a breadth-limited subtree. Both root and labels use the supplied
+/// numbering.
+template <class Reader>
+  requires(std::same_as<Reader, RuntimeTraversalContext> ||
+           std::same_as<Reader, const RuntimeInspection>)
+void write_tree_display(std::ostream& out,
+                        Reader& tree,
+                        TreeDisplayFormat format,
+                        std::optional<size_t> root = {},
+                        size_t max_nodes = 50,
+                        TreeTextStyle style = {}) {
+  if (!max_nodes) {
+    throw std::invalid_argument("max_nodes must be positive");
+  }
+  constexpr bool is_part = std::same_as<Reader, const RuntimeInspection>;
+  std::vector<detail::DisplayNode> nodes;
+  auto append = [&](size_t id) {
+    auto label = std::to_string(id);
+    bool incomplete = false;
+    if constexpr (is_part) {
+      incomplete = !tree.children_complete(id);
+      if (format == TreeDisplayFormat::kText && incomplete) {
+        label += '*';
+      }
+    }
+    nodes.push_back({id, std::move(label), incomplete});
+  };
+  size_t remaining = max_nodes;
+  if constexpr (is_part) {
+    if (root) {
+      append(*root);
+      --remaining;
+    } else {
+      const size_t roots = tree.root_count();
+      auto count = std::min(roots, remaining);
+      for (size_t i = 0; i < count; ++i) {
+        append(tree.node_at(i));
+      }
+      remaining -= count;
+      if (count < roots) {
+        nodes.push_back({{}, "..."});
+      }
+    }
+  } else {
+    if (root && *root >= tree.size()) {
+      throw std::out_of_range("Invalid subtree root");
+    }
+    if (!root) {
+      root = tree.root();
+    }
+    if (root) {
+      append(*root);
+      --remaining;
+    }
+  }
+  const auto root_count = nodes.size();
+  for (size_t i = 0; i < nodes.size(); ++i) {
+    const auto id = nodes[i].id;
+    if (!id) {
+      continue;
+    }
+    const size_t degree = tree.degree(*id);
+    const size_t count = std::min(degree, remaining);
+    nodes[i].first = nodes.size();
+    for (size_t j = 0; j < count; ++j) {
+      append(tree.child(*id, j));
+    }
+    if (count < degree) {
+      nodes.push_back({{}, "..."});
+    }
+    nodes[i].end = nodes.size();
+    remaining -= count;
+  }
+
+  detail::render_tree_display(out, nodes, root_count, format, style);
 }
 inline void write_tree_display(std::ostream& out,
                                const RuntimeTree& tree,

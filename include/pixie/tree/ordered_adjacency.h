@@ -76,7 +76,7 @@ class OrderedAdjacency {
     }
     return OrderedAdjacency(std::move(rows));
   }
-  size_t size() const { return rows_.size(); }
+  size_t size() const noexcept { return rows_.size(); }
   size_t root() const { return root_; }
   size_t degree(size_t n) const { return rows_.at(n).size(); }
   size_t first_child(size_t n) const { return rows_.at(n).at(0); }
