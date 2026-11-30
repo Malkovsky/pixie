@@ -15,6 +15,22 @@
 #include <type_traits>
 
 namespace pixie {
+/// Immutable mapping between destination ordinals and source ordinals.
+template <class Impl>
+class StaticPermutationBase {
+ public:
+  std::size_t size() const { return derived().size_impl(); }
+  std::size_t operator[](std::size_t destination) const {
+    return derived().source_impl(destination);
+  }
+  std::size_t inverse(std::size_t source) const {
+    return derived().destination_impl(source);
+  }
+
+ private:
+  const Impl& derived() const { return static_cast<const Impl&>(*this); }
+};
+
 /**
  * @brief CRTP contract for exclusively owned permutations of [0,size()).
  * @details Construction is identity-only; reads are checked and immutable.

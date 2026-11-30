@@ -1,7 +1,7 @@
 #pragma once
 
 #include <pixie/bits.h>
-#include <pixie/detail/serialization.h>
+#include <pixie/detail/serialization_frame.h>
 #include <pixie/rank_select.h>
 #include <pixie/storage/aligned.h>
 #include <pixie/storage/read_only_view.h>
@@ -1118,6 +1118,7 @@ class RankSelectSupport
    * embedded metadata payload to begin at an address aligned for 64-bit words.
    */
   void serialize_impl(BinaryWriter& writer) const {
+    const auto begin = detail::begin_frame(writer, ArtifactKind::kRankSelect);
     writer.write_size(num_bits_);
     writer.write_size(padded_size_);
     writer.write_size(max_rank_);
@@ -1131,6 +1132,7 @@ class RankSelectSupport
     super_block_rank_.serialize(writer);
     basic_block_rank_.serialize(writer);
     select_samples_.serialize(writer);
+    detail::end_frame(writer, begin);
   }
 
   /**
@@ -1157,7 +1159,10 @@ class RankSelectSupport
     requires(std::same_as<MetadataStorage, AlignedStorage> ||
              std::same_as<MetadataStorage, ReadOnlyStorageView>)
   {
-    BinaryReader candidate = reader;
+    BinaryReader outer = reader;
+    const bool framed = detail::has_signature(outer, ArtifactKind::kRankSelect);
+    auto candidate =
+        framed ? detail::read_frame(outer, ArtifactKind::kRankSelect) : outer;
     RankSelectSupport result;
     result.source_storage_ = ReadOnlyStorageView(std::as_bytes(source_bits));
     result.bits_ = result.source_storage_.as_words64();
@@ -1182,7 +1187,10 @@ class RankSelectSupport
     result.basic_block_rank_ = deserialize_metadata_storage(candidate);
     result.select_samples_ = deserialize_metadata_storage(candidate);
     result.validate_deserialized_state(validation);
-    reader = candidate;
+    if (framed) {
+      candidate.require_zero_padding(0);
+    }
+    reader = framed ? outer : candidate;
     return result;
   }
 };

@@ -318,6 +318,7 @@ static RmqArtifactLayout locate_rmq_artifact(
   result.has_rank_index = reader.position();
   const bool has_rank_index = reader.read_u8() != 0;
   if (has_rank_index) {
+    reader.skip(24);
     reader.skip(7 * sizeof(std::uint64_t) + 2 * sizeof(std::uint32_t));
     for (std::size_t storage = 0; storage < 3; ++storage) {
       reader.skip(reader.read_size());

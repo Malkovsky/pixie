@@ -5,7 +5,7 @@
  * @brief Runtime-width packed immutable integer vectors.
  */
 
-#include <pixie/detail/serialization.h>
+#include <pixie/detail/serialization_frame.h>
 #include <pixie/integer_vector.h>
 #include <pixie/serialization.h>
 #include <pixie/storage.h>
@@ -114,7 +114,7 @@ class BasicPackedIntegerVector
   }
 
   /**
-   * @brief Write a version-1 canonical little-endian packed-vector artifact.
+   * @brief Write a version-2 canonical little-endian packed-vector artifact.
    *
    * @details Exactly `ceil(size() * width() / 64)` logical words are written;
    * owner allocation padding is excluded. The artifact can later be restored
@@ -129,28 +129,17 @@ class BasicPackedIntegerVector
           "Packed integer-vector serialization requires an aligned offset");
     }
 
-    const Dimensions dimensions = checked_dimensions(size_, width_);
-    const std::size_t artifact_begin = writer.size_bytes();
-    detail::write_magic(writer, kSerializationMagic);
-    writer.write_u32(kSerializationVersion);
+    const auto artifact_begin =
+        detail::begin_frame(writer, ArtifactKind::kPackedVector, 2);
+    writer.write_u32(0);
     writer.write_u8(detail::kLittleEndianMarker);
-    writer.write_u8(static_cast<std::uint8_t>(kValueDigits));
-    writer.write_u8(static_cast<std::uint8_t>(width_));
+    writer.write_u8(kValueDigits);
+    writer.write_u8(width_);
     writer.write_u8(0);
-    const std::size_t size_position = writer.write_u64_placeholder();
     writer.write_size(size_);
 
-    const auto words = logical_words();
-    for (std::size_t i = 0; i < dimensions.word_count; ++i) {
-      std::uint64_t word = words[i];
-      if (i + 1 == dimensions.word_count &&
-          dimensions.bit_count % kWordBits != 0) {
-        word &= low_bits_mask(dimensions.bit_count % kWordBits);
-      }
-      writer.write_u64(word);
-    }
-    writer.patch_u64(size_position, static_cast<std::uint64_t>(
-                                        writer.size_bytes() - artifact_begin));
+    write_packed_words(writer);
+    detail::end_frame(writer, artifact_begin);
   }
 
   /**
@@ -175,8 +164,23 @@ class BasicPackedIntegerVector
     BinaryReader candidate = reader;
     const std::size_t available_size = candidate.remaining();
     detail::require_magic(candidate, kSerializationMagic);
-    if (candidate.read_u32() != kSerializationVersion ||
-        candidate.read_u8() != detail::kLittleEndianMarker ||
+    const auto version = candidate.read_u32();
+    size_t header_bytes = kSerializationHeaderBytes;
+    size_t artifact_size = 0;
+    if (version == 2) {
+      header_bytes += 8;
+      if (candidate.read_u32() != 0) {
+        throw std::invalid_argument("Invalid packed vector header");
+      }
+      artifact_size = detail::checked_artifact_size(
+          candidate.read_u64(), header_bytes, available_size);
+      if (candidate.read_u32() != 0) {
+        throw std::invalid_argument("Invalid packed vector metadata");
+      }
+    } else if (version != kSerializationVersion) {
+      throw std::invalid_argument("Unknown packed vector version");
+    }
+    if (candidate.read_u8() != detail::kLittleEndianMarker ||
         candidate.read_u8() != kValueDigits) {
       throw std::invalid_argument(
           "Incompatible serialized packed integer vector");
@@ -186,15 +190,44 @@ class BasicPackedIntegerVector
       throw std::invalid_argument(
           "Invalid serialized packed integer-vector width or reserved field");
     }
-    const std::size_t artifact_size = detail::checked_artifact_size(
-        candidate.read_u64(), kSerializationHeaderBytes, available_size);
+    if (version == 1) {
+      artifact_size = detail::checked_artifact_size(
+          candidate.read_u64(), header_bytes, available_size);
+    }
     const std::size_t count = candidate.read_size();
     const Dimensions dimensions = checked_dimensions(count, width);
     if ((count == 0 && width != 0) ||
-        dimensions.byte_count != artifact_size - kSerializationHeaderBytes) {
+        dimensions.byte_count != artifact_size - header_bytes) {
       throw std::invalid_argument(
           "Serialized packed integer vector has inconsistent dimensions");
     }
+    auto result = read_packed_words(candidate, count, width, validation);
+    reader = candidate;
+    return result;
+  }
+
+ private:
+  friend class StaticPermutation;
+
+  void write_packed_words(BinaryWriter& writer) const {
+    const auto dimensions = checked_dimensions(size_, width_);
+    const auto words = logical_words();
+    for (std::size_t i = 0; i < dimensions.word_count; ++i) {
+      std::uint64_t word = words[i];
+      if (i + 1 == dimensions.word_count &&
+          dimensions.bit_count % kWordBits != 0) {
+        word &= low_bits_mask(dimensions.bit_count % kWordBits);
+      }
+      writer.write_u64(word);
+    }
+  }
+
+  static BasicPackedIntegerVector read_packed_words(
+      BinaryReader& candidate,
+      size_t count,
+      size_t width,
+      DeserializationValidation validation) {
+    const auto dimensions = checked_dimensions(count, width);
     BinaryReader payload = candidate.read_subreader(dimensions.byte_count);
 
     if (validation == DeserializationValidation::kFull) {
@@ -238,13 +271,10 @@ class BasicPackedIntegerVector
       }
       storage = ReadOnlyStorageView(bytes);
     }
-    BasicPackedIntegerVector result(std::move(storage), count, width,
+    return BasicPackedIntegerVector(std::move(storage), count, width,
                                     LoadTag{});
-    reader = candidate;
-    return result;
   }
 
- private:
   struct Dimensions {
     std::size_t bit_count;
     std::size_t word_count;

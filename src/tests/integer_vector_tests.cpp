@@ -420,17 +420,17 @@ TEST(IntegerVectorSerializationTest,
   const std::array<std::function<void(std::span<std::byte>)>, 8> mutations = {
       [](std::span<std::byte> bytes) { bytes[0] ^= std::byte{1}; },
       [](std::span<std::byte> bytes) {
-        overwrite_little_endian(bytes, 8, std::uint32_t{2});
+        overwrite_little_endian(bytes, 8, std::uint32_t{3});
       },
-      [](std::span<std::byte> bytes) { bytes[12] = std::byte{2}; },
-      [](std::span<std::byte> bytes) { bytes[13] = std::byte{32}; },
-      [](std::span<std::byte> bytes) { bytes[14] = std::byte{65}; },
-      [](std::span<std::byte> bytes) { bytes[15] = std::byte{1}; },
+      [](std::span<std::byte> bytes) { bytes[28] = std::byte{2}; },
+      [](std::span<std::byte> bytes) { bytes[29] = std::byte{32}; },
+      [](std::span<std::byte> bytes) { bytes[30] = std::byte{65}; },
+      [](std::span<std::byte> bytes) { bytes[31] = std::byte{1}; },
       [](std::span<std::byte> bytes) {
         overwrite_little_endian(bytes, 16, std::uint64_t{24});
       },
       [](std::span<std::byte> bytes) {
-        overwrite_little_endian(bytes, 24,
+        overwrite_little_endian(bytes, 32,
                                 std::numeric_limits<std::uint64_t>::max());
       },
   };
@@ -466,7 +466,7 @@ TEST(IntegerVectorSerializationTest, FullValidationRejectsUnusedFinalBits) {
 TEST(IntegerVectorSerializationTest, FullValidationRejectsNoncanonicalZeros) {
   const std::array values = {std::uint64_t{1}, std::uint64_t{2}};
   auto bytes = serialize_to_bytes(pixie::PackedIntegerVector<>(values, 2));
-  overwrite_little_endian(std::span<std::byte>(bytes), 32, std::uint64_t{0});
+  overwrite_little_endian(std::span<std::byte>(bytes), 40, std::uint64_t{0});
 
   pixie::BinaryReader quick_reader(bytes);
   const auto quick = pixie::PackedIntegerVector<>::deserialize(
@@ -544,7 +544,7 @@ TEST(IntegerVectorSerializationTest,
       pixie::PackedIntegerVector<>(values, 2)};
   auto bytes = serialize_to_bytes(original);
   constexpr std::size_t kWrapperHeaderBytes = 24;
-  constexpr std::size_t kPackedHeaderBytes = 32;
+  constexpr std::size_t kPackedHeaderBytes = 40;
   overwrite_little_endian(std::span<std::byte>(bytes),
                           kWrapperHeaderBytes + kPackedHeaderBytes,
                           std::uint64_t{6});

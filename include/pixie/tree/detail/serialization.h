@@ -5,6 +5,16 @@
 
 namespace pixie::tree::detail {
 
+constexpr ArtifactKind tree_artifact_kind(TreeEncodingKind kind) {
+  if (kind == TreeEncodingKind::kBP) {
+    return ArtifactKind::kBPTree;
+  }
+  if (kind == TreeEncodingKind::kDFUDS) {
+    return ArtifactKind::kDFUDSTree;
+  }
+  return ArtifactKind::kLOUDSTree;
+}
+
 inline uint64_t tree_serialization_tag(TreeEncodingKind kind) {
   // LOUDS version 2 uses degree ones followed by a zero terminator.
   const auto tag = kind == TreeEncodingKind::kLOUDS ? 0x3252540058495050ULL
@@ -79,7 +89,7 @@ void serialize_tree(BinaryWriter& writer,
                     std::span<const uint64_t> words,
                     const Backend& backend) {
   const auto begin =
-      pixie::detail::begin_frame(writer, tree_serialization_tag(Kind));
+      pixie::detail::begin_frame(writer, tree_artifact_kind(Kind));
   writer.write_size(nodes);
   write_tree_encoding(writer, words,
                       tree_encoding_bits(nodes, Kind == TreeEncodingKind::kBP));
@@ -98,8 +108,8 @@ auto deserialize_tree(BinaryReader& reader,
                       DeserializationValidation validation,
                       Construct construct) {
   auto candidate = reader;
-  auto payload =
-      pixie::detail::read_frame(candidate, tree_serialization_tag(Kind));
+  auto payload = pixie::detail::read_frame(candidate, tree_artifact_kind(Kind),
+                                           tree_serialization_tag(Kind));
   const auto nodes = payload.read_size();
   const auto bits = tree_encoding_bits(nodes, Kind == TreeEncodingKind::kBP);
   auto encoding = read_tree_encoding<Storage>(payload, bits);

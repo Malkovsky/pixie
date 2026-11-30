@@ -1,7 +1,7 @@
 #pragma once
 
 #include <pixie/bits.h>
-#include <pixie/detail/serialization.h>
+#include <pixie/detail/serialization_frame.h>
 #include <pixie/memory_usage.h>
 #include <pixie/rank_select/support.h>
 #include <pixie/rmq.h>
@@ -1741,10 +1741,9 @@ class CartesianHybridBTree
 
   struct LoadTag {};
 
-  static constexpr std::array<std::uint8_t, 8> kSerializationMagic = {
+  static constexpr std::array<std::uint8_t, 8> kLegacyMagic = {
       'P', 'I', 'X', 'I', 'E', 'R', 'M', 'Q'};
-  static constexpr std::uint32_t kSerializationVersion = 4;
-  static constexpr std::size_t kSerializationHeaderBytes = 48;
+  static constexpr std::uint32_t kLegacyVersion = 4;
 
  public:
   static_assert(std::is_unsigned_v<Index>,
@@ -1797,14 +1796,8 @@ class CartesianHybridBTree
   {
     validate_serialized_state(DeserializationValidation::kQuick);
 
-    const std::size_t artifact_begin = writer.size_bytes();
-    pixie::detail::write_magic(writer, kSerializationMagic);
-    writer.write_u32(kSerializationVersion);
-    writer.write_u8(pixie::detail::kLittleEndianMarker);
-    writer.write_u8(sizeof(std::uint64_t));
-    writer.write_u8(sizeof(T));
-    writer.write_u8(sizeof(Index));
-    const std::size_t artifact_size_position = writer.write_u64_placeholder();
+    const auto artifact_begin =
+        pixie::detail::begin_frame(writer, pixie::ArtifactKind::kCartesianRmq);
     writer.write_size(values_.size());
     writer.write_size(LeafSize);
     writer.write_u32(static_cast<std::uint32_t>(UseTopSparseOverlay));
@@ -1825,13 +1818,7 @@ class CartesianHybridBTree
     }
     bp_depth_rmq_.serialize_metadata(writer);
 
-    const std::size_t unpadded_size = writer.size_bytes() - artifact_begin;
-    writer.write_zeros(
-        (sizeof(std::uint64_t) - unpadded_size % sizeof(std::uint64_t)) %
-        sizeof(std::uint64_t));
-    const std::size_t artifact_size = writer.size_bytes() - artifact_begin;
-    writer.patch_u64(artifact_size_position,
-                     static_cast<std::uint64_t>(artifact_size));
+    pixie::detail::end_frame(writer, artifact_begin);
   }
 
   /**
@@ -1859,27 +1846,23 @@ class CartesianHybridBTree
     requires(kSerializationSupported)
   {
     BinaryReader candidate = reader;
-    const std::size_t available_size = candidate.remaining();
-    pixie::detail::require_magic(candidate, kSerializationMagic);
-    if (candidate.read_u32() != kSerializationVersion ||
-        candidate.read_u8() != pixie::detail::kLittleEndianMarker ||
-        candidate.read_u8() != sizeof(std::uint64_t) ||
-        candidate.read_u8() != sizeof(T) ||
-        candidate.read_u8() != sizeof(Index)) {
-      throw std::invalid_argument("Incompatible serialized RMQ artifact");
-    }
-    const std::size_t artifact_size = pixie::detail::checked_artifact_size(
-        candidate.read_u64(), kSerializationHeaderBytes, available_size);
-    const std::size_t source_value_count = candidate.read_size();
-    if (candidate.read_size() != LeafSize ||
-        candidate.read_u32() !=
-            static_cast<std::uint32_t>(UseTopSparseOverlay) ||
-        candidate.read_u32() != 0) {
+    constexpr uint32_t kLegacyMetadata =
+        pixie::detail::kLittleEndianMarker | (sizeof(uint64_t) << 8) |
+        (sizeof(T) << 16) | (sizeof(Index) << 24);
+    const bool current = pixie::detail::has_signature(
+        candidate, pixie::ArtifactKind::kCartesianRmq);
+    auto payload =
+        current ? pixie::detail::read_frame(candidate,
+                                            pixie::ArtifactKind::kCartesianRmq)
+                : pixie::detail::read_legacy_frame(
+                      candidate, kLegacyMagic, kLegacyVersion, kLegacyMetadata);
+    const std::size_t source_value_count = payload.read_size();
+    if (payload.read_size() != LeafSize ||
+        payload.read_u32() != static_cast<std::uint32_t>(UseTopSparseOverlay) ||
+        payload.read_u32() != 0) {
       throw std::invalid_argument("Incompatible serialized RMQ configuration");
     }
 
-    BinaryReader payload =
-        candidate.read_subreader(artifact_size - kSerializationHeaderBytes);
     LoadedState state;
     state.bp_bit_count_ = payload.read_size();
     state.top_block_size_ = payload.read_size();
