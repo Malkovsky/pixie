@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.18)
-project(pixie VERSION 1.1.0)
+project(pixie VERSION 1.2.0)
 
 set(PIXIE_IS_TOP_LEVEL OFF)
 if (CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
