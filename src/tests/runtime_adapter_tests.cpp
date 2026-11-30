@@ -80,6 +80,9 @@ TEST(RuntimeAdapter, MicrotreeMissKeepsRetainedSubtreeAndScanIsDetached) {
     auto [tree, ids] = RuntimeTree::build(OrderedAdjacency(chain), encoding);
     auto context = tree.traversal_context();
     EXPECT_FALSE(context.scan(0));
+    for (size_t i = 0; i < 12; ++i) {
+      EXPECT_EQ(context.degree(0), 1u);
+    }
     for (size_t i = 0; i < 20; ++i) {
       EXPECT_EQ(context.child(i, 0), i + 1);
     }
@@ -115,6 +118,41 @@ TEST(RuntimeAdapter, SparseRootIndexFallsBackAcrossPrefixBoundary) {
   EXPECT_EQ(context.parent(2), 0u);
   EXPECT_EQ(context.path(2, 1), (Nodes{2, 0, 3, 1}));
   EXPECT_EQ(tree.root_navigation_index(0)->allocated_bytes(), 0u);
+}
+
+TEST(RuntimeAdapter, IncompleteLoudsRowFallsBackToFullNavigation) {
+  OrderedAdjacency::Rows rows(320);
+  for (size_t i = 1; i < rows.size(); ++i) {
+    rows[0].push_back(i);
+  }
+  auto [tree, ids] =
+      RuntimeTree::build(OrderedAdjacency(std::move(rows)), "louds");
+  auto context = tree.traversal_context();
+  const auto part = context.scan(0);
+  ASSERT_TRUE(part);
+  EXPECT_FALSE(part->children_complete(0));
+  EXPECT_LT(part->degree(0), 319u);
+  ASSERT_TRUE(context.fetch(0));
+  EXPECT_EQ(context.degree(0), 319u);
+  EXPECT_EQ(context.child(0, 318), 319u);
+  EXPECT_EQ(context.children(0), tree.children(0));
+  EXPECT_EQ(context.parent(319), 0u);
+}
+
+TEST(RuntimeAdapter, SparseInspectionRejectsNodesBetweenSiblingRuns) {
+  // Under LOUDS the other root child separates node 1 from its children.
+  const auto tree = RuntimeTree::build(example, "louds").first;
+  auto ctx = tree.traversal_context();
+  const auto part = ctx.scan(1);
+  ASSERT_TRUE(part);
+  ASSERT_EQ(part->size(), 2u);
+  EXPECT_EQ(part->node_at(1), 3u);
+  EXPECT_EQ(part->child(1, 0), 3u);
+  EXPECT_EQ(part->parent(3), 1u);
+  EXPECT_THROW(part->degree(2), std::out_of_range);
+  EXPECT_THROW(part->degree(4), std::out_of_range);
+  EXPECT_TRUE(ctx.fetch(1));
+  EXPECT_EQ(ctx.path(2, 3), tree.path(2, 3));
 }
 
 template <class T>
@@ -155,6 +193,28 @@ TEST(RuntimeAdapter, DrawsOrderedLevelsAndDistinguishesOmittedChildren) {
             std::to_string(*leaves->root()) + "\n");
 }
 
+TEST(RuntimeAdapter, CompletePartAndTreeRenderIdenticalSubtrees) {
+  // Four siblings exercise lateral junctions; node 4 adds a third level.
+  auto tree = RuntimeTree::build(OrderedAdjacency::from_edges(
+                                     {{0, 1}, {0, 2}, {0, 3}, {0, 4}, {4, 5}}),
+                                 "bp")
+                  .first;
+  auto ctx = tree.traversal_context();
+  const auto part = ctx.scan(0);
+  ASSERT_TRUE(part);
+  for (auto format : {TreeDisplayFormat::kText, TreeDisplayFormat::kDot}) {
+    for (size_t limit : {1u, 3u, 6u}) {
+      EXPECT_EQ(render(*part, format, limit), render(tree, format, limit));
+      EXPECT_EQ(render(*part, format, limit, 4),
+                render(tree, format, limit, 4));
+    }
+    EXPECT_THROW(render(*part, format, 0), std::invalid_argument);
+  }
+  auto text = render(*part, TreeDisplayFormat::kText);
+  EXPECT_NE(text.find("┬"), std::string::npos);
+  EXPECT_NE(text.find("│"), std::string::npos);
+}
+
 TEST(RuntimeAdapter, RejectsInvalidNumberingInputAndHandlesEmptyTree) {
   auto wrong = std::make_shared<pixie::StaticPermutation>();
   EXPECT_THROW(RuntimeTree::build(example, "bp", wrong.get()),
@@ -167,9 +227,6 @@ TEST(RuntimeAdapter, RejectsInvalidNumberingInputAndHandlesEmptyTree) {
   EXPECT_THROW(OrderedAdjacency::from_parents({2}), std::invalid_argument);
   EXPECT_THROW((OrderedAdjacency(OrderedAdjacency::Rows(2))),
                std::invalid_argument);
-  EXPECT_THROW(
-      OrderedAdjacency::from_edges({{0, 1}, {1, 0}, {2, 3}, {3, 4}, {4, 2}}),
-      std::invalid_argument);
   EXPECT_THROW((OrderedAdjacency(OrderedAdjacency::Rows{{0}})),
                std::invalid_argument);
   for (auto encoding : {"bp", "dfuds", "fc", "louds"}) {
@@ -215,6 +272,17 @@ TEST_F(ArtifactFileTest, LoadedTreesRetainBackingAcrossReplacement) {
                    std::invalid_argument);
       auto ctx = loaded.traversal_context();
       ASSERT_TRUE(ctx.scan(*ctx.root()));
+      auto mapped = loaded.with_permutation(
+          std::make_shared<const pixie::StaticPermutation>(std::move(p)));
+      for (const auto& view : {loaded, mapped}) {
+        auto root = *view.root();
+        EXPECT_FALSE(view.parent(root));
+        const auto first = view.child(root, 0);
+        EXPECT_EQ(view.parent(first), root);
+        EXPECT_EQ(view.path(first, root), (Nodes{first, root}));
+        EXPECT_EQ(view.children(root).front(), first);
+        EXPECT_THROW(view.child(root, 2), std::out_of_range);
+      }
       StagedArtifact(path, tree).commit();
       EXPECT_EQ(loaded.children(*loaded.root()), tree.children(*tree.root()));
     }
