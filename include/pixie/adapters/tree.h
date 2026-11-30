@@ -145,13 +145,40 @@ class RuntimeTree : private RuntimeNumbering {
         throw std::invalid_argument("expected a tree artifact");
     }
   }
+  /** @brief Encode an ordered tree and return its native-to-source mapping.
+   * @param source Validated adjacency in source order. Children retain their
+   * sibling order in the encoded tree.
+   * @param encoding Target encoding: "bp", "dfuds", "louds", or "fc".
+   * @param ids Optional mapping from source adjacency ordinals to external
+   * IDs, borrowed for this call. A null pointer uses the adjacency ordinals.
+   * @param cache_bytes Traversal cache budget in bytes while computing the
+   * mapping. Omit it to use the encoding's default.
+   * @return A pair <tt>(tree, p)</tt>. The tree uses its native ordinals in
+   * <tt>[0, tree.size())</tt>. For native node @c d corresponding to source
+   * node @c s, <tt>p[d]</tt> equals <tt>(*ids)[s]</tt> when @p ids is
+   * supplied and @c s otherwise. The permutation is returned separately.
+   * Use with_permutation() to query a view by those source or external IDs.
+   * @throws std::invalid_argument for an unknown encoding or a supplied
+   * permutation whose size differs from the source node count.
+   */
   static std::pair<RuntimeTree, StaticPermutation> build(
-      const tree::OrderedAdjacency&,
-      std::string_view,
-      const StaticPermutation* = nullptr,
+      const tree::OrderedAdjacency& source,
+      std::string_view encoding,
+      const StaticPermutation* ids = nullptr,
       std::optional<size_t> cache_bytes = {});
+  /** @brief Re-encode this tree, preserving sibling order and node identity.
+   * @param encoding Target encoding: "bp", "dfuds", "louds", or "fc".
+   * @param cache_bytes Traversal cache budget in bytes for each encoding's
+   * traversal. Omit it to use each encoding's default.
+   * @return A pair <tt>(tree, p)</tt>. The returned tree uses its new native
+   * ordinals. The separate permutation maps each new native ordinal to the ID
+   * used to query this tree before conversion. If this tree has an attached
+   * permutation @c old, a node with old native ordinal @c s and new native
+   * ordinal @c d has <tt>p[d] == old[s]</tt>. Otherwise <tt>p[d] == s</tt>.
+   * @throws std::invalid_argument for an unknown encoding.
+   */
   std::pair<RuntimeTree, StaticPermutation> convert(
-      std::string_view,
+      std::string_view encoding,
       std::optional<size_t> cache_bytes = {}) const;
   RuntimeTraversalContext traversal_context(
       NavigationUse use = NavigationUse::kQueries,
