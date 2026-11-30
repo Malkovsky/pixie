@@ -373,6 +373,7 @@ if (PIXIE_TESTS)
     add_executable(serialization_tests
             src/tests/serialization_tests.cpp
             src/tests/tree_serialization_tests.cpp
+            src/tests/runtime_adapter_tests.cpp
             src/tests/artifact_tests.cpp)
     target_include_directories(serialization_tests
             PUBLIC include)

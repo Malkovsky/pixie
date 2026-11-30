@@ -101,6 +101,18 @@ TEST(ArtifactSerialization, StaticPermutationValidatesBothDirections) {
   auto legacy = legacy_sink.take();
   BinaryReader legacy_reader(legacy);
   EXPECT_EQ(save(StaticPermutation::deserialize(legacy_reader)), bytes);
+  // The v1 payload has its own element count. A well-formed nested vector
+  // still cannot represent a permutation with a different outer count.
+  legacy[24] = std::byte{3};
+  BinaryReader mismatched(legacy);
+  EXPECT_THROW(StaticPermutation::deserialize(mismatched),
+               std::invalid_argument);
+  EXPECT_EQ(mismatched.position(), 0u);
+  EXPECT_THROW(restored[forward.size()], std::out_of_range);
+  VectorOutputSink unaligned_sink;
+  BinaryWriter unaligned(unaligned_sink);
+  unaligned.write_u8(0);
+  EXPECT_THROW(restored.serialize(unaligned), std::invalid_argument);
   bytes[32] = std::byte{0};
   BinaryReader bad(bytes);
   EXPECT_THROW(StaticPermutation::deserialize(bad), std::invalid_argument);
@@ -196,9 +208,77 @@ TEST(ArtifactSerialization, ForestCoverRejectsBrokenLinksAndEncoding) {
     EXPECT_EQ(remaining.size(), bytes.size());
   }
   std::span<const std::byte> remaining(original);
+  // Leave the last child unit without a portal.
+  ASSERT_GT(units, 2u);
+  auto missing = original;
+  missing[key + 4] = static_cast<std::byte>(units - 1);
+  pixie::BinaryReader short_group(missing);
+  EXPECT_THROW(Forest::deserialize(short_group), std::invalid_argument);
   auto loaded = Forest::deserialize(remaining);
   EXPECT_TRUE(remaining.empty());
   EXPECT_EQ(loaded.degree(loaded.root()), n - 1);
+}
+
+TEST(ArtifactSerialization, RejectsReservedAndLegacyHeaderFields) {
+  using namespace pixie;
+  const PackedIntegerVector<> vector(std::vector<uint64_t>{1, 2});
+  const auto bytes = save(vector);
+  for (size_t offset : {12, 24}) {
+    auto bad = bytes;
+    bad[offset] = std::byte{1};
+    BinaryReader reader(bad);
+    EXPECT_THROW(PackedIntegerVector<>::deserialize(reader),
+                 std::invalid_argument);
+    EXPECT_EQ(reader.position(), 0u);
+  }
+  const io::MappedFile fixture(std::filesystem::path(__FILE__).parent_path() /
+                               "fixtures/core-v1.0.0.bin");
+  BinaryReader input(fixture.as_bytes());
+  PackedIntegerVector<>::deserialize(input);
+  const auto legacy = input.remaining_bytes();
+  for (size_t offset : {8, 12}) {
+    std::vector<std::byte> bad(legacy.begin(), legacy.end());
+    bad[offset] ^= std::byte{1};
+    BinaryReader reader(bad);
+    EXPECT_THROW(PackedMonotoneIntegerVector<>::deserialize(reader),
+                 std::invalid_argument);
+    EXPECT_EQ(reader.position(), 0u);
+  }
+}
+
+TEST(ArtifactSerialization, RejectsInvalidForestUnitTopology) {
+  using namespace pixie;
+  using namespace pixie::tree;
+  ForestCoverTree chain(OrderedAdjacency::from_edges({{0, 1}, {1, 2}}));
+  const auto bytes = save(chain);
+  // One two-byte unit descriptor follows the 40-byte header. Its six
+  // topology bits encode the super-root followed by the three-node chain.
+  ASSERT_EQ(bytes.at(42), std::byte{0x15});
+  for (auto invalid : {0x55, 0x11, 0x35}) {
+    auto bad = bytes;
+    bad[42] = static_cast<std::byte>(invalid);
+    BinaryReader reader(bad);
+    EXPECT_THROW(ForestCoverTree::deserialize(reader), std::invalid_argument);
+    EXPECT_EQ(reader.position(), 0u);
+  }
+  // Redirect the first portal to node zero, which already has an in-unit child.
+  OrderedAdjacency::Rows rows(600);
+  for (size_t i = 1; i < rows.size(); ++i) {
+    rows[i - 1].push_back(i);
+  }
+  ForestCoverTree multi{OrderedAdjacency(std::move(rows))};
+  auto bad_portal = save(multi);
+  const size_t first_key = 40 + 2 * multi.unit_count();
+  ASSERT_GT(multi.unit_count(), 1u);
+  std::fill_n(bad_portal.begin() + first_key, 4, std::byte{0});
+  BinaryReader portal_child(bad_portal);
+  EXPECT_THROW(ForestCoverTree::deserialize(portal_child),
+               std::invalid_argument);
+
+  TreeTraversalContext<ForestCoverTree> context(chain);
+  auto moved = std::move(context);
+  EXPECT_EQ(moved.navigate_by_number(0).degree(), 1u);
+  EXPECT_THROW(context.navigate_by_number(0), std::logic_error);
 }
 
 TEST(OrderedTree, DelegatesNavigationAndPreservesSiblingOrder) {
