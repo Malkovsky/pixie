@@ -5,6 +5,8 @@
 [![Build & Test](https://github.com/Malkovsky/pixie/actions/workflows/build-test.yml/badge.svg?branch=main)](https://github.com/Malkovsky/pixie/actions/workflows/build-test.yml)
 [![codecov](https://codecov.io/github/Malkovsky/pixie/graph/badge.svg?token=413VBX7M2U)](https://codecov.io/github/Malkovsky/pixie)
 [![Documentation](https://img.shields.io/badge/docs-doxygen-green.svg)](https://malkovsky.github.io/pixie/)
+[![Pixie CLI release](https://img.shields.io/github/v/release/Malkovsky/pixie-cli?label=CLI)](https://github.com/Malkovsky/pixie-cli#install-on-linux-x86-64)
+[![Pixie Python package on PyPI](https://img.shields.io/pypi/v/pixie-py?label=Python)](https://pypi.org/project/pixie-py/)
 
 `pixie` is a **succinct data structures library**. A general concept behind this kind of structures is to be very compact yet still processible without total decompression. One might want this kind of structures in a case when storage space is limited and CPU performance is not tight as typically succinct structures are behind in performance compared to traditional data structures.
 
