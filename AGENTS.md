@@ -419,6 +419,10 @@ reports include test sources.
    family catalogs; tests and public consumers include specific contract or
    concrete headers. Do not add compatibility forwarding headers unless the
    user explicitly requests a compatibility layer.
+7. Keep root `README.md` as a short overview and getting-started page. Put
+   family-specific guides in `include/pixie/<family>/README.md` and API details
+   in Doxygen. Never append sections after `## License` or add retirement or
+   changelog notes to `README.md`.
 
 ## CI/CD Workflows
 
