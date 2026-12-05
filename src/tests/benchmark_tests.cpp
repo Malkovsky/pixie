@@ -256,3 +256,16 @@ TEST(ShiftedQueryPoolTest, SmallPoolDoesNotReplayAndRejectsEmptyRange) {
   EXPECT_GT(changed, 0u);
   EXPECT_THROW((Pool(2, 1, 42)), std::invalid_argument);
 }
+
+TEST(ShiftedQueryPoolTest, PollYieldsSameQueriesAfterReset) {
+  using Pool = pixie::benchmarks::ShiftedQueryPool;
+  Pool a(1, std::size_t{1} << 30, 42);
+  std::vector<std::size_t> first_pass(Pool::kQueryCount * 4);
+  for (auto& query : first_pass) {
+    query = a.next();
+  }
+  a.reset();
+  for (auto& query : first_pass) {
+    ASSERT_EQ(a.next(), query);
+  }
+}
