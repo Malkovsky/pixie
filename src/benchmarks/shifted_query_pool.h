@@ -18,7 +18,10 @@ class ShiftedQueryPool {
   static constexpr std::size_t kQueryCount = kPoolBytes / sizeof(std::size_t);
 
   ShiftedQueryPool(std::size_t first, std::size_t last, std::uint64_t seed)
-      : first_(first), range_(last - first + 1), rng_state_(seed) {
+      : first_(first),
+        range_(last - first + 1),
+        rng_state_(seed),
+        ini_rng_state_(seed) {
     if (first > last) {
       throw std::invalid_argument("Empty query range");
     }
@@ -44,6 +47,13 @@ class ShiftedQueryPool {
     return query;
   }
 
+  void reset() {
+    index_ = 0;
+    phase_ = 0;
+    rng_state_ = ini_rng_state_;
+    shift_ = next_shift();
+  }
+
  private:
   std::size_t next_shift() {
     std::uint64_t z = (rng_state_ += 0x9E3779B97F4A7C15ull);
@@ -65,6 +75,7 @@ class ShiftedQueryPool {
   std::size_t first_;
   std::size_t range_;
   std::uint64_t rng_state_;
+  std::uint64_t ini_rng_state_;
   std::vector<std::size_t> pool_;
   std::size_t index_ = 0;
   std::size_t phase_ = 0;
