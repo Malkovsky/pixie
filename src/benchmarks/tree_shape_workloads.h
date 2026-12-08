@@ -10,6 +10,7 @@
 #include <random>
 #include <vector>
 
+#include "shifted_query_pool.h"
 #include "tree_cover_source.h"
 #include "tree_dfs/optimized.h"
 #include "tree_traversal_workloads.h"
@@ -190,13 +191,10 @@ void CoverDfs(benchmark::State& state,
 // observations.
 template <class Tree, class Queries, class Visit, class Inspect>
 void CoverInspectedPath(const Tree& tree,
-                        const Queries& queries,
-                        size_t& position,
+                        Queries& queries,
                         Visit& visit,
                         Inspect& inspect) {
-  auto choose = [&](size_t degree) {
-    return queries[position++ % queries.size()] % degree;
-  };
+  auto choose = [&](size_t degree) { return queries.next() % degree; };
   if constexpr (requires { tree.inspect_path(visit, inspect, choose); }) {
     return tree.inspect_path(visit, inspect, choose);
   } else {
@@ -221,46 +219,33 @@ void CoverInspectedPath(const Tree& tree,
   }
 }
 
-template <bool Indexed = false, bool FixedBatch = false, class Tree>
+template <bool Indexed = false, class Tree>
 void CoverInspectedRootPath(benchmark::State& state,
                             const Tree& tree,
                             size_t batch = 1) {
-  std::array<uint64_t, 8192> queries;
-  std::mt19937_64 random(state.range(1) ^ 0x9e3779b97f4a7c15ULL);
-  for (auto& query : queries) {
-    query = random();
-  }
-  size_t position = 0;
+  pixie::benchmarks::ShiftedQueryPool queries(
+      0, 0xFFFFFFFFFFFFFFFF, state.range(1) ^ 0x9e3779b97f4a7c15ULL);
   auto observe = [&](auto node) { CoverObserve<false>(tree, node); };
   auto path = [&](auto& visit, auto& child) {
     if constexpr (Indexed) {
-      struct Stream {
-        const std::array<uint64_t, 8192>& queries;
-        size_t& position;
-        auto next() { return queries[position++ % queries.size()]; }
-      } stream{queries, position};
-      pixie::benchmarks::IndexedRandomRootToLeaf<true>(tree, stream, visit,
+      pixie::benchmarks::IndexedRandomRootToLeaf<true>(tree, queries, visit,
                                                        child);
     } else {
-      CoverInspectedPath(tree, queries, position, visit, child);
+      CoverInspectedPath(tree, queries, visit, child);
     }
   };
   for (auto _ : state) {
-    if constexpr (FixedBatch) {
-      position = 0;
-    }
     for (size_t i = 0; i < batch; ++i) {
       path(observe, observe);
     }
   }
   // Replay exactly the measured query stream outside timing, without adding
   // per-node accounting to any implementation's timed path.
-  position = 0;
+  queries.reset();
   size_t visited = 0, inspected = 0;
   auto visit = [&](auto) { ++visited; };
   auto inspect = [&](auto) { ++inspected; };
-  const auto replay =
-      FixedBatch ? int64_t(batch) : state.iterations() * int64_t(batch);
+  const auto replay = state.iterations() * int64_t(batch);
   for (int64_t i = 0; i < replay; ++i) {
     path(visit, inspect);
   }

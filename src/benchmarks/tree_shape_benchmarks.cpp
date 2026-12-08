@@ -91,7 +91,7 @@ void MatchedReference(benchmark::State& state, CoverShape shape, bool dfs) {
   if (dfs) {
     return CoverDfs<true, false, false>(state, walk);
   }
-  CoverInspectedRootPath<false, true>(state, walk, 4096);
+  CoverInspectedRootPath<false>(state, walk, 4096);
 }
 
 template <class Tree>
@@ -129,14 +129,14 @@ void Matched(benchmark::State& state, CoverShape shape, bool dfs) {
     if (dfs) {
       return CoverDfs<true, false, false>(state, walk);
     }
-    return CoverInspectedRootPath<false, true>(state, walk, paths);
+    return CoverInspectedRootPath<false>(state, walk, paths);
   } else {
     if (!budget) {
       state.counters["budget_usage_bytes"] = 0;
       if (dfs) {
         return CoverDfs<true, false, false>(state, tree);
       }
-      return CoverInspectedRootPath<false, true>(state, tree, paths);
+      return CoverInspectedRootPath<false>(state, tree, paths);
     }
     if (dfs) {
       return CoverDfs<true, false, true>(state, tree, budget);
@@ -149,7 +149,7 @@ void Matched(benchmark::State& state, CoverShape shape, bool dfs) {
     state.counters["scratch_bytes"] = walk.scratch_bytes();
     state.counters["traversal_index_bytes"] =
         walk.fixture_metadata_bytes() + index.memory_usage_bytes();
-    return CoverInspectedRootPath<true, true>(state, context, paths);
+    return CoverInspectedRootPath<true>(state, context, paths);
   }
 }
 
