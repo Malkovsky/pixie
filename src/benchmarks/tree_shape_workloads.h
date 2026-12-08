@@ -219,7 +219,7 @@ void CoverInspectedPath(const Tree& tree,
   }
 }
 
-template <bool Indexed = false, bool FixedBatch = false, class Tree>
+template <bool Indexed = false, class Tree>
 void CoverInspectedRootPath(benchmark::State& state,
                             const Tree& tree,
                             size_t batch = 1) {
@@ -235,9 +235,6 @@ void CoverInspectedRootPath(benchmark::State& state,
     }
   };
   for (auto _ : state) {
-    if constexpr (FixedBatch) {
-      queries.reset();
-    }
     for (size_t i = 0; i < batch; ++i) {
       path(observe, observe);
     }
@@ -248,8 +245,7 @@ void CoverInspectedRootPath(benchmark::State& state,
   size_t visited = 0, inspected = 0;
   auto visit = [&](auto) { ++visited; };
   auto inspect = [&](auto) { ++inspected; };
-  const auto replay =
-      FixedBatch ? int64_t(batch) : state.iterations() * int64_t(batch);
+  const auto replay = state.iterations() * int64_t(batch);
   for (int64_t i = 0; i < replay; ++i) {
     path(visit, inspect);
   }
