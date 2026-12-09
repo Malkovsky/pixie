@@ -43,12 +43,13 @@
     position.textContent = i;
     button.append(position, letter);
     button.setAttribute('aria-label', `Позиция ${i}: ${letter}`);
-    button.onclick = () => select(i);
+    button.onclick = () => chooseRank(i);
     choices.append(button);
   });
-  select(7);
+  const chooseRank = demoSteps(choices, Array.from(word, (_, i) => i), select);
 
   const buttons = [];
+  const renderSelect = [];
   for (const letter of new Set(word)) {
     const group = document.createElement('div');
     const label = document.createElement('div');
@@ -66,7 +67,7 @@
       button.setAttribute('aria-label', `${letter}, вхождение с индексом ${k}`);
       group.append(button);
       buttons.push(button);
-      button.onclick = () => {
+      const render = () => {
         let pos = k, path = leaf;
         const [lx, ly] = nodes[path];
         let marks = `<circle cx="${lx}" cy="${ly}" r="19"/>`;
@@ -90,8 +91,11 @@
           b.style.background = b === button ? '#ffe3bd' : '#ebf7fa';
         }
       };
+      renderSelect.push(render);
+      const index = buttons.length - 1;
+      button.onclick = () => chooseSelect(index);
       button.setAttribute('aria-pressed', 'false');
     }
   }
-  document.getElementById('select-choices').children[1].children[3].click(); // Third О.
+  const chooseSelect = demoSteps(buttons[0], buttons.map((_, i) => i), i => renderSelect[i]());
 })();

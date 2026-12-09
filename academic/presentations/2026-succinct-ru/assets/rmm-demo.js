@@ -63,8 +63,9 @@
     const el = document.createElement(c==='(' ? 'button' : 'span');
     el.style.cssText='display:inline-grid;text-align:center;min-width:0;padding:0;border:0;color:#143642;font:inherit';
     el.textContent = c;
-    if(c==='('){el.type='button'; el.style.cursor='pointer'; el.setAttribute('aria-label',`Найти парную скобку для позиции ${i}`); el.onclick=()=>show(i);}
+    if(c==='('){el.type='button'; el.style.cursor='pointer'; el.setAttribute('aria-label',`Найти парную скобку для позиции ${i}`); el.onclick=()=>choose(i);}
     input.append(el);
   });
-  show(0);
+  const openings = Array.from(text).flatMap((c,i) => c === '(' ? [i] : []);
+  const choose = demoSteps(input, openings, show);
 })();

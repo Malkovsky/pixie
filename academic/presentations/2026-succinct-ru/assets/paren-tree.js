@@ -44,7 +44,7 @@
   svg.onclick = svg.onkeydown = event => {
     const g = event.target.closest('[data-v]');
     if (!g || (event.type === 'keydown' && !['Enter',' '].includes(event.key))) return;
-    event.preventDefault(); event.stopPropagation(); show(Number(g.dataset.v));
+    event.preventDefault(); event.stopPropagation(); choose(Number(g.dataset.v));
   };
-  show(3);
+  const choose = demoSteps(svg, nodes.map((_, i) => i), show);
 })();

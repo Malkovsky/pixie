@@ -27,12 +27,12 @@
     b.type = 'button'; b.textContent = g;
     b.style.cssText = 'font: .85em monospace;color:#143642;border:1px solid #1d6f8c;border-radius:4px;padding:.2em;cursor:pointer';
     b.setAttribute('aria-label', `Вершина ${i}: ${g}`);
-    b.onclick = () => show(i);
+    b.onclick = () => choose(i);
     panel.append(b);
   });
   tree.onclick = event => {
     const node = event.target.closest('[data-v]');
-    if (node) show(Number(node.dataset.v));
+    if (node) choose(Number(node.dataset.v));
   };
-  show(3);
+  const choose = demoSteps(tree, nodes.map((_, i) => i), show);
 })();

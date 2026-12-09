@@ -110,9 +110,9 @@ $B$ обозначает информационный минимум в бита
 [✗]{style="color: #aa3232; font-weight: bold;"} Дай мне $k$ строк, начиная с $i$-й.
 :::
 
-## Wavelet tree на примере «КОЛМОГОРОВ» {#wavelet-layout}
+## Wavelet tree на примере слова «КОЛМОГОРОВ» {#wavelet-layout}
 
-![](assets/wavelet-kolmogorov.svg){width="94%" fig-align="center" fig-alt="Дерево Хаффмана для КОЛМОГОРОВ: слева дерево кодов, справа те же биты в порядке букв и по узлам wavelet tree."}
+![](assets/wavelet-kolmogorov.svg){width="94%" fig-align="center" fig-alt="Дерево Хаффмана для слова «КОЛМОГОРОВ»: слева дерево кодов, справа те же биты в порядке букв и по узлам wavelet tree."}
 
 В каждом внутреннем узле записываем по биту для каждой дошедшей до него буквы, сохраняя порядок букв: `0` налево, `1` направо.
 
@@ -196,6 +196,7 @@ $$
   <g id="select-marks" fill="none" stroke="#ad5011" stroke-width="3"></g>
 </svg>
 <p id="select-result" aria-live="polite" style="text-align:center"></p>
+<script src="assets/demo-steps.js"></script>
 <script src="assets/wavelet-rank.js"></script>
 ```
 :::
@@ -218,7 +219,7 @@ $$
 | Задача | Запрос | Время |
 |:---|:---|:---|
 | Перестановка [@navarro2014, § 4.2] |  На перестановке длины $n$ умеем находить $p[i]$ и $p^{-1}[i]$ с памятью $n\log_2 n$ бит. | $O(\log n)$ |
-| Прямоугольник [@navarro2014, § 4.3] | Сколько точек в прямоугольнике $(l, r)\times (b, t)? | $O(\log U)$ |
+| Прямоугольник [@navarro2014, § 4.3] | Сколько точек в прямоугольнике $(l, r)\times (b, t)$? | $O(\log U)$ |
 | Квантиль [@navarro2014, § 6.2] | Какое значение в `A[l:r]` будет $k$-м по возрастанию? | $O(\log U)$ |
 | FM-индекс: WT над BWT [@ferragina2005] | Сколько раз в архиве встречается шаблон длины $m$? | $O(m d)$ |
 
@@ -268,8 +269,8 @@ $K=\lceil(\log_2 n)^2\rceil$, $L=\lfloor(\log_2 n)/2\rfloor$. Сэмпл ста�
 
 | Что выбираем | Практический ориентир |
 |:---|:---|
-| Базовый блок $L$ | На большинстве архитектур RAM подгружает блоками из 512 бит, внитри такого блока все что нужно можно сделать с помощью SIMD |
-| Суперблок $K$ | $2^{12} \ldots 2^{16}$ бит чтобы базовых блоков в суперблоке было не слишком много и при этом индекс суперблоков достаточно мал |
+| Базовый блок $L$ | На большинстве архитектур RAM подгружает данные блоками из 512 бит. Внутри такого блока всё, что нужно, можно сделать с помощью SIMD. |
+| Суперблок $K$ | $2^{12} \ldots 2^{16}$ бит, чтобы базовых блоков в суперблоке было не слишком много и при этом индекс суперблоков был достаточно мал. |
 | Обработка внутри блока | Для `rank` маскируем хвост и считаем единицы через `popcount`. Для `select` внутри 64 бит используем broadword или `PDEP` + `TZCNT`. |
 | Поиск блока для `select` | Линейный поиск с SIMD. |
 
@@ -345,7 +346,28 @@ $$\begin{aligned}
 :::
 ::::
 
-## BP и DFUDS: одно дерево, две скобочные записи {#bp-dfuds .smaller}
+## Пример: префикс-дерево {#louds-trie .smaller}
+
+:::: {.columns}
+::: {.column width="39%"}
+**Префикс-дерево LOUDS:**
+
+- Топология дерева в LOUDS.
+- Массив меток рёбер в порядке обхода в ширину.
+- Память -- $(w+2)n$ бит, где $n$ -- число вершин.
+:::
+::: {.column width="59%"}
+```{=html}
+<div id="trie-words" role="group" aria-label="Выберите слово"><button type="button">КОТ</button> <button type="button">КИТ</button> <button type="button">КОМ</button> <button type="button">КИПА</button></div>
+<svg id="trie-tree" viewBox="0 0 450 245" style="display:block;width:100%" role="img"></svg>
+<div><strong>LOUDS:</strong> <code id="trie-bits"></code></div>
+<div><strong>Метки:</strong> <code id="trie-labels"></code></div>
+<script src="assets/trie-demo.js"></script>
+```
+:::
+::::
+
+## BP и DFUDS {#bp-dfuds .smaller}
 
 :::: {.columns}
 ::: {.column width="51%"}
@@ -367,12 +389,12 @@ $$\begin{aligned}
 | `child(v,i)` | $\mathrm{next\_sibling}^{i}(v+1)$ | $\mathrm{close}(q-1-i)+1$ |
 | `last_child(v)` | $\mathrm{open}(\mathrm{close}(v)-1)$ | $\mathrm{close}(v)+1$ |
 
-$\mathrm{prev}_{\tt )}(p)$: последняя `)` строго до $p$, либо $0$, если её нет.
+$\mathrm{prev}_{\tt )}(p)$: последняя `)` строго до $p$ либо $0$, если её нет.
 :::
 ::: {.column width="47%"}
 ```{=html}
 <svg id="paren-tree" viewBox="0 0 530 245" style="width:100%;display:block" aria-label="Выберите вершину дерева"></svg>
-<p><strong>BP:</strong> при входе пишем <code>(</code>, при выходе <code>)</code>.</p>
+<p><strong>BP:</strong> при входе пишем <code>(</code>, при выходе — <code>)</code>.</p>
 <div id="bp-code" style="font:1.05em monospace"></div>
 <p><strong>DFUDS:</strong> сначала <code>(</code>, затем при входе в вершину с <i>d</i> детьми пишем <code>(<sup>d</sup>)</code>.</p>
 <div id="dfuds-code" style="font:1.05em monospace"></div>
@@ -391,7 +413,7 @@ $\mathrm{prev}_{\tt )}(p)$: последняя `)` строго до $p$, либ
 
 :::: {.columns}
 ::: {.column width="48%"}
-Лист хранит блок BP, внутренний узел K соседних блоков [@NavarroSadakane2014]. Тройка **$(\Delta,m,M)$** задаёт итоговое изменение баланса, минимум и максимум `excess` внутри блока.
+Лист хранит блок BP, внутренний узел -- K соседних блоков [@NavarroSadakane2014]. Тройка **$(\Delta,m,M)$** задаёт итоговое изменение баланса, минимум и максимум `excess` внутри блока.
 :::
 ::: {.column width="48%"}
 Реализация $fwd/bwd$ представляет собой подъём с поиском нужного блока с последующим спуском.
@@ -432,10 +454,10 @@ $\mathrm{prev}_{\tt )}(p)$: последняя `)` строго до $p$, либ
 ::::
 
 ::: {.takeaway}
-LOUDS, BP и DFUDS кодируют **топологию**, грубо говоря две теоретические нижние границы деревьев различаются на перестановку.
+LOUDS, BP и DFUDS кодируют **топологию**. Грубо говоря, две теоретические нижние границы деревьев различаются на перестановку.
 :::
 
-## Практичны ли succinct деревья? {#practical-trees .smaller}
+## Практичны ли succinct-деревья? {#practical-trees .smaller}
 
 :::: {.columns}
 ::: {.column width="49%"}
@@ -460,7 +482,7 @@ struct CsrTree {
 ::: {.column width="49%"}
 **Цена одного перехода по succinct-дереву**
 
-Переход к родителю, ребёнку или соседу часто требует **1–3 вызовов** `rank`, `select` или `fwd`. Позицию для следующего вызова узнаём из результата предыдущего.
+Переход к родителю, ребёнку или соседу часто требует **от 1 до 3 вызовов** `rank`, `select` или `fwd`. Позицию для следующего вызова узнаём из результата предыдущего.
 
 Каждый вызов может потребовать чтения **целого базового блока**: при размере 512 бит это 64 байта на блок, даже если нужен один номер вершины.
 :::
@@ -475,15 +497,15 @@ struct CsrTree {
 Оставляем дерево сжатым, а для небольшого участка храним явные связи. Несколько шагов подряд обходятся без повторных `rank`, `select` или `fwd`.
 
 
-- Если запросы к дереву -- спуск от корня к листу, то выгодно закэшировать несколько верхних слоев.
-- В DFUDS/BP маленькие занимают последовательные биты и могут быть распакованы
+- Если запросы к дереву -- спуск от корня к листу, то выгодно закэшировать несколько верхних слоёв.
+- В DFUDS/BP маленькие поддеревья занимают последовательные биты и могут быть распакованы.
 :::
 ::: {.column .fragment width="51%"}
 **2. Декомпозиция на блоки**
 
 ![](assets/tree-locality.svg){width="100%" fig-alt="Дерево разбито на семь блоков. Выделенный путь проходит через A, C и G; пунктир отмечает переходы между блоками."}
 
-Дерево разбивается на блоки, блок кодируется непрерывной последовательностью, связь между блоками через дерево меньшего размера. Кодировка блока -- любая, которую легко распаковать. Наиболее удобная известная мне -- распаковка `LOUDS` в `CSR`.
+Дерево разбивается на блоки, блок кодируется непрерывной последовательностью, связь между блоками задаётся через дерево меньшего размера. Кодировка блока -- любая, которую легко распаковать. Наиболее удобная из известных мне -- распаковка `LOUDS` в `CSR`.
 
 :::
 ::::
@@ -559,11 +581,11 @@ S = join(join(left, X), right)
 
 Исходный treap [@AragonSeidel1989] делит дерево по ключу. [Неявный treap](https://cp-algorithms.com/data_structures/treap.html#implicit-treaps) с разрезанием по позиции относится к алгоритмическому фольклору. Его `split` и `join` занимают ожидаемое $O(\log n)$ времени. Альтернатива: RRB-tree [@Stucki2015RRB].
 
-В работе  [@NavarroSadakane2014] представлены продвинутые теоретические стратегии обновлений в B-дереве для поддержания памяти $\mathcal{O}(2n+n/log(n))$ в RmM-дереве, реализаций этих стратегий я нигде не видел.
+В работе [@NavarroSadakane2014] представлены продвинутые теоретические стратегии обновлений в B-дереве для поддержания памяти $\mathcal{O}(2n+n/log(n))$ в RmM-дереве. Реализаций этих стратегий я нигде не видел.
 :::
 ::::
 
-## Tiny pointers: что меняется в API аллокатора? {#tiny-pointers .smaller}
+## Tiny pointers {#tiny-pointers .smaller}
 
 Оба аллокатора работают с массивом из $n$ ячеек по $b$ бит.
 
@@ -600,7 +622,49 @@ FreeTiny(key, t)
 Таблица занимает $nb+O(n)$ бит: массив и общие метаданные. При известном ключе достаточно хранить `t`: `Deref(key, t)` за $O(1)$ восстанавливает адрес, который не меняется до `FreeTiny`.
 :::
 
+## Tiny pointers: выбор из двух бакетов {#tiny-buckets .smaller}
+
+Разобьём $n$ ячеек на $n/k$ бакетов по $k$ слотов. На рисунке $n=24$, $k=4$.
+
+![](assets/tiny-buckets.svg){width="78%" fig-align="center" fig-alt="Шесть бакетов по четыре слота. Хеши выбирают бакеты 1 и 4: занято три слота против одного. Выбираем бакет 4 и записываем ключ в свободный слот 1."}
+
+`AllocateTiny` выбирает **менее заполненный** из двух кандидатов. В `t` храним **1 бит** на выбор хеша и $\lceil\log_2 k\rceil$ бит на номер слота. Здесь `t = 1 | 01`: второй хеш, слот 1. `Deref` восстанавливает адрес: $4\cdot h_2(key)+1=17$.
+
+## Спасибо за внимание! {#thanks}
+
+::: {style="text-align:center"}
+[![](assets/pixie_repo.png){width="35%" fig-alt="Фирменный QR-код с логотипом Pixie"}](https://github.com/Malkovsky/pixie)
+
+[github.com/Malkovsky/pixie](https://github.com/Malkovsky/pixie)
+:::
+
 ## Литература {#wavelet-reading .smaller}
 
 ::: {#refs}
 :::
+
+```{=html}
+<script>
+(() => {
+  const refs = document.getElementById('refs');
+  const entries = Array.from(refs.querySelectorAll('.csl-entry'));
+  const first = refs.closest('section');
+  const end = first.nextElementSibling;
+  const perPage = Math.ceil(entries.length / 3);
+  const pages = 3;
+  for (let i = 0; i < pages; i++) {
+    const slide = i ? first.cloneNode(false) : first;
+    slide.classList.remove('scrollable');
+    if (i) {
+      slide.id = `${first.id}-${i + 1}`;
+      const list = refs.cloneNode(false);
+      list.removeAttribute('id');
+      list.append(...entries.slice(perPage*i, perPage*(i+1)));
+      slide.append(document.createElement('h2'), list);
+      first.parentNode.insertBefore(slide, end);
+    }
+    slide.querySelector('h2').textContent = `Литература (${i+1}/${pages})`;
+  }
+})();
+</script>
+```
