@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 540 175" font-family="Georgia, serif" font-size="20" fill="#143642">
+  <text x="12" y="21">Битвектор B</text>
+  <g stroke="#1d6f8c" stroke-width="2">
+    <path d="M12 32h516v36H12z" fill="#ebf7fa"/>
+    <path d="M141 32h129v36H141z" fill="#a9d2db"/>
+    <path d="M399 32v36"/>
+    <path d="M141 68 12 127 M270 68 528 127" stroke-dasharray="5 5" fill="none"/>
+    <path d="M12 127h516v36H12z" fill="#ebf7fa"/>
+    <path d="M141 127h129v36H141z" fill="#ffe3bd"/>
+    <path d="M399 127v36"/>
+  </g>
+  <g text-anchor="middle">
+    <text x="76" y="57">K бит</text><text x="205" y="56" font-size="18">Суперблок</text><text x="334" y="57">⋯</text><text x="463" y="57">≤ K бит</text>
+    <text x="238" y="105">Один суперблок</text>
+    <text x="76" y="152">L бит</text><text x="205" y="151" font-size="17">Базовый блок</text><text x="334" y="152">⋯</text><text x="463" y="152">≤ L бит</text>
+  </g>
+</svg>

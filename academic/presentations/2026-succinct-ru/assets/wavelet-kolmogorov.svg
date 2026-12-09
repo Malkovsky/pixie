@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1060 357" font-family="Georgia, serif" fill="#143642">
+  <g font-size="23" font-weight="bold">
+    <text x="12" y="31">Дерево Хаффмана</text>
+    <text x="370" y="31">Обычный поток: коды букв подряд</text>
+    <text x="370" y="145">Wavelet tree: биты по узлам</text>
+  </g>
+  <g stroke="#1d6f8c" stroke-width="3" fill="none">
+    <path d="M30 136 90 72 152 136 M80 200 152 136 245 200 M42 264 80 200 118 264 M192 264 245 200 298 264 M166 328 192 264 218 328 M272 328 298 264 324 328"/>
+  </g>
+  <g fill="#ebf7fa" stroke="#1d6f8c" stroke-width="2">
+    <circle cx="90" cy="72" r="10"/><circle cx="152" cy="136" r="10"/>
+    <circle cx="80" cy="200" r="10"/><circle cx="245" cy="200" r="10"/>
+    <circle cx="192" cy="264" r="10"/><circle cx="298" cy="264" r="10"/>
+    <circle cx="30" cy="136" r="18"/><circle cx="42" cy="264" r="18"/><circle cx="118" cy="264" r="18"/>
+    <circle cx="166" cy="328" r="18"/><circle cx="218" cy="328" r="18"/><circle cx="272" cy="328" r="18"/><circle cx="324" cy="328" r="18"/>
+  </g>
+  <g text-anchor="middle" font-size="22">
+    <text x="30" y="143">О</text><text x="42" y="271">К</text><text x="118" y="271">Л</text>
+    <text x="166" y="335">М</text><text x="218" y="335">Г</text><text x="272" y="335">Р</text><text x="324" y="335">В</text>
+    <text x="48" y="105">0</text><text x="133" y="105">1</text>
+    <text x="103" y="168">0</text><text x="212" y="168">1</text>
+    <text x="48" y="232">0</text><text x="111" y="232">1</text><text x="206" y="232">0</text><text x="285" y="232">1</text>
+    <text x="167" y="297">0</text><text x="218" y="297">1</text><text x="272" y="297">0</text><text x="324" y="297">1</text>
+  </g>
+  <g font-family="monospace" font-size="24" text-anchor="middle">
+    <text x="400 464 528 592 656 720 784 848 912 976" y="68">КОЛМОГОРОВ</text>
+    <text x="400" y="98">100</text><text x="464" y="98">0</text><text x="528" y="98">101</text><text x="592" y="98">1100</text><text x="656" y="98">0</text>
+    <text x="720" y="98">1101</text><text x="784" y="98">0</text><text x="848" y="98">1110</text><text x="912" y="98">0</text><text x="976" y="98">1111</text>
+  </g>
+  <g font-size="21">
+    <text x="370" y="181">Корень</text><text x="370" y="213">Узел 1</text><text x="370" y="245">Узел 10</text>
+    <text x="370" y="277">Узел 11</text><text x="370" y="309">Узел 110</text><text x="370" y="341">Узел 111</text>
+  </g>
+  <g font-size="24" font-family="monospace">
+    <text x="524" y="181">КОЛМОГОРОВ</text><text x="524" y="213">КЛМГРВ</text><text x="524" y="245">КЛ</text>
+    <text x="524" y="277">МГРВ</text><text x="524" y="309">МГ</text><text x="524" y="341">РВ</text>
+    <text x="712 740 768 796 824 852 880 908 936 964" y="181">1011010101</text>
+    <text x="712 740 768 796 824 852" y="213">001111</text>
+    <text x="712 740" y="245">01</text>
+    <text x="712 740 768 796" y="277">0011</text>
+    <text x="712 740" y="309">01</text>
+    <text x="712 740" y="341">01</text>
+  </g>
+</svg>
