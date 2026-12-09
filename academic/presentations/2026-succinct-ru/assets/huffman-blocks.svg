@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 174" font-family="Georgia, serif" fill="#143642">
+  <g font-size="21">
+    <text x="12" y="23">Блок 1 · символ № 1 · бит № 1</text>
+    <text x="480" y="23" font-weight="bold">Блок 2 · символ № 6 · бит № 13</text>
+  </g>
+  <g stroke-width="2">
+    <rect x="12" y="37" width="432" height="91" rx="8" fill="#f2f1eb" stroke="#879296"/>
+    <rect x="480" y="37" width="428" height="91" rx="8" fill="#ebf7fa" stroke="#1d6f8c"/>
+    <rect x="651" y="37" width="86" height="91" fill="#fff0d9" stroke="#bc6c25"/>
+  </g>
+  <g text-anchor="middle">
+    <g font-size="30">
+      <text x="55" y="76">К</text><text x="142" y="76">О</text><text x="228" y="76">Л</text><text x="314" y="76">М</text><text x="401" y="76">О</text>
+      <text x="523" y="76">Г</text><text x="608" y="76">О</text><text x="694" y="76" font-weight="bold">Р</text><text x="780" y="76">О</text><text x="865" y="76">В</text>
+    </g>
+    <g font-family="monospace" font-size="25">
+      <text x="55" y="109">100</text><text x="142" y="109">0</text><text x="228" y="109">101</text><text x="314" y="109">1100</text><text x="401" y="109">0</text>
+      <text x="523" y="109">1101</text><text x="608" y="109">0</text><text x="694" y="109" font-weight="bold">1110</text><text x="780" y="109">0</text><text x="865" y="109">1111</text>
+    </g>
+    <g font-size="19">
+      <text x="228" y="158">Не читаем</text><text x="566" y="158">Пропускаем</text><text x="694" y="158" font-weight="bold">Ответ</text><text x="823" y="158">Не читаем</text>
+    </g>
+  </g>
+</svg>

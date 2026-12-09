@@ -1,0 +1,606 @@
+---
+title: "Succinct-структуры данных"
+lang: ru
+bibliography: ../../bibliography/references.bib
+link-citations: true
+format:
+  revealjs:
+    theme: default
+    css: ../2026-rmq-ru/styles.css
+    width: 1600
+    height: 900
+    margin: 0.055
+    center: false
+    transition: fade
+    slide-number: c/t
+---
+
+## Формальная классификация {.smaller}
+
+$B$ обозначает информационный минимум в битах для объектов заданного размера.
+
+:::: {.columns .cards style="display: flex; align-items: stretch;"}
+
+::: {.column .fragment width="32%"}
+**Implicit** · $B + O(1)$
+
+![](assets/heap.svg){width="90%" fig-alt="Куча из шести элементов: последний уровень заполнен на три позиции из четырёх. Массив в порядке уровней: 9, 7, 5, 6, 3, 4."}
+
+Бинарная куча: все элементы лежат в массиве. Метаданные массива занимают $O(1)$ чисел. Для запроса нужны ещё 2–3 числа.
+:::
+
+::: {.column .fragment width="32%"}
+**Compact** · $O(B)$
+
+![](assets/list.svg){width="90%" fig-alt="В каждом узле списка одно поле для ключа, другое для ссылки на следующий узел."}
+
+Список или дерево поиска: каждый узел дополнительно хранит один или несколько указателей.
+:::
+
+::: {.column .fragment width="32%"}
+**Succinct** · $B + o(B)$
+
+![](assets/dfs.svg){width="90%" fig-alt="В стеке DFS лежат только вершины выделенного пути от корня."}
+
+При DFS по сбалансированному дереву стек хранит $O(\log n)$ номеров вершин.
+:::
+::::
+
+## Чем это полезно на практике?
+
+::: {.fragment}
+
+**Неформально.** Succinct-структуры можно понимать как сжатие, при котором на нужные запросы можно отвечать без полной распаковки объекта.
+
+![](assets/local-access.svg){width="64%" fig-align="center" fig-alt="На длинной полосе выделен запрошенный фрагмент объекта. Пунктир связывает его с небольшим участком короткой сжатой полосы, который достаточно прочитать."}
+:::
+
+::: {.fragment .takeaway}
+**На практике.** Компактное хранение + ответ на запрос за $o(N)$ битовых операций, где $N$ обозначает размер представления в битах.
+:::
+
+## Пример: код Хаффмана {#huffman}
+
+Возьмём такую кодировку: О = `0`, К = `100`, Л = `101`, М = `1100`, Г = `1101`, Р = `1110`, В = `1111`.
+
+Слову «КОЛМОГОРОВ» соответствует битовая строка `10001011100011010111001111`. Как найти восьмой символ?
+
+::: {.fragment}
+| Номер символа | 1 | 2 | 3 | 4 | 5 | 6 | 7 | **8** | 9 | 10 |
+|:--------------|:-:|:-:|:-:|:-:|:-:|:-:|:-:|:-----:|:-:|:--:|
+| Символ | К | О | Л | М | О | Г | О | **Р** | О | В |
+| Код | `100` | `0` | `101` | `1100` | `0` | `1101` | `0` | **`1110`** | `0` | `1111` |
+
+Код восьмого символа начинается с бита № 18. Коды разной длины, поэтому без дополнительного индекса нам нужно читать поток с начала.
+:::
+
+## Пример: код Хаффмана {#huffman-index}
+
+Простейший индекс: для каждого блока из $k$ символов запоминаем позицию его первого бита. Возьмём $k=5$.
+
+::: {.fragment}
+![](assets/huffman-blocks.svg){width="82%" fig-align="center" fig-alt="Блок КОЛМО не читаем. По индексу переходим к блоку ГОРОВ на бите 13. Пропускаем Г (1101) и О (0). С бита 18 читаем 1110 и возвращаем восьмой символ: Р."}
+:::
+
+::: {.fragment .takeaway}
+Чем меньше $k$, тем короче просмотр, но больше индекс.
+:::
+
+## Сколько занимает индекс на исходниках Pixie? {#huffman-pixie .smaller}
+
+Заголовочные файлы Pixie: **1 574 838 байт** до сжатия, **960 965 байт** после. В скобках указана доля от сжатого размера без индекса.
+
+| Шаг $k$, символов | Размер индекса (4 байта на метку), байт |
+|------------------:|---------------------------------------:|
+|                 8 |                       787 420 (81,94 %) |
+|                16 |                       393 712 (40,97 %) |
+|                32 |                       196 856 (20,49 %) |
+|                64 |                        98 428 (10,24 %) |
+|               128 |                        49 216 (5,12 %)  |
+|               256 |                        24 608 (2,56 %)  |
+|               512 |                        12 304 (1,28 %)  |
+|             1 024 |                         6 152 (0,64 %)  |
+|             4 096 |                         1 540 (0,16 %)  |
+
+## Какие запросы поддерживает этот индекс? {#archive-queries}
+
+::: {style="position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); width: max-content; max-width: 100%;"}
+[✓]{style="color: #24733d; font-weight: bold;"} Дай мне $k$ байт из архива по смещению $i$.
+
+[✗]{style="color: #aa3232; font-weight: bold;"} Дай мне $k$ строк, начиная с $i$-й.
+:::
+
+## Wavelet tree на примере «КОЛМОГОРОВ» {#wavelet-layout}
+
+![](assets/wavelet-kolmogorov.svg){width="94%" fig-align="center" fig-alt="Дерево Хаффмана для КОЛМОГОРОВ: слева дерево кодов, справа те же биты в порядке букв и по узлам wavelet tree."}
+
+В каждом внутреннем узле записываем по биту для каждой дошедшей до него буквы, сохраняя порядок букв: `0` налево, `1` направо.
+
+## Буква на позиции $i$ {#wavelet-queries .smaller}
+
+:::: {.columns}
+::: {.column width="33%"}
+
+```python
+def access(root, i):
+    v = root
+    while not v.is_leaf():
+        x = v.bits[i]
+        i = v.bits.rank(x, i)
+        v = v.child[x]
+    return v.symbol
+```
+
+Для строки $S$:
+
+$$
+\begin{aligned}
+&\operatorname{rank}_x(S,i)=& \\ &~~~~\bigl|\{j : 0\le j<i,\ S[j]=x\}\bigr|.&
+\end{aligned}
+$$
+
+Для битовой строки $B$:
+
+$$
+\begin{aligned}
+\operatorname{rank}_1(B,i)&=\sum_{j=0}^{i-1} B[j],\\
+\operatorname{rank}_0(B,i)&=i-\operatorname{rank}_1(B,i).
+\end{aligned}
+$$
+
+:::
+::: {.column style="width:66%;position:absolute;right:0;top:3.6em;"}
+
+```{=html}
+<div id="rank-choices" role="group" aria-label="Выбор позиции" style="display:flex;height:3em;align-items:flex-start;gap:.3em;justify-content:center"></div>
+<svg viewBox="0 0 1060 357" style="display:block;width:100%;margin:auto" aria-hidden="true">
+  <image href="assets/wavelet-kolmogorov.svg" width="1060" height="357"/>
+  <g id="rank-marks" fill="none" stroke="#ad5011" stroke-width="3"></g>
+</svg>
+<p id="rank-result" aria-live="polite" style="text-align:center"></p>
+```
+:::
+::::
+
+## $k$-е вхождение буквы {#wavelet-select .smaller}
+
+:::: {.columns}
+::: {.column width="33%"}
+
+```python
+def select(tree, x, k):
+    v = tree.leaf[x]
+    while v != tree.root:
+        b = v.incoming_bit
+        v = v.parent
+        k = v.bits.select(b, k)
+    return k
+```
+
+Для строки $S$:
+
+$$
+\begin{aligned}
+&\operatorname{select}_x(S,k)=\\
+&\quad\min\{i : \operatorname{rank}_x(S,i+1)>k\}.
+\end{aligned}
+$$
+
+:::
+::: {.column style="width:66%;position:absolute;right:0;top:3.6em;"}
+
+```{=html}
+<div id="select-choices" role="group" aria-label="Буква и номер вхождения с нуля" style="display:flex;height:3em;align-items:flex-start;gap:.45em;justify-content:center;text-align:center"></div>
+<svg viewBox="0 0 1060 357" style="display:block;width:100%;margin:auto" aria-hidden="true">
+  <image href="assets/wavelet-kolmogorov.svg" width="1060" height="357"/>
+  <g id="select-marks" fill="none" stroke="#ad5011" stroke-width="3"></g>
+</svg>
+<p id="select-result" aria-live="polite" style="text-align:center"></p>
+<script src="assets/wavelet-rank.js"></script>
+```
+:::
+::::
+
+## Что теперь можно извлечь из архива? {#wavelet-archive .smaller}
+
+| Запрос к WT | Полное время | Как получить ответ |
+|:---|:---|:---|
+| $k$ байт со смещения $i$ | $O(k+\ell)$ | Читаем позиции $[i,i+k)$ через `access`. Число переходов равно длине ответа в битах кода Хаффмана ($\ell$). |
+| $k$ строк начиная с $i$-й | $O(d+\ell)$ | Находим границы диапазона через `select` по `\n`, затем читаем байты через `access`. Каждый из двух поисков занимает не более $d$ переходов, где $d$ задаёт глубину дерева. |
+
+- `rank` и `select` в битовой строке за $O(1)$ [@jacobson1989space; @clark1996].
+- Первое описание wavelet tree [@grossi2003].
+- Обзор *Wavelet Trees for All* [@navarro2014].
+- Кодек Хаффмана *PivCo-Huffman* [@Zukowski2026PivCo].
+
+## Что ещё умеет wavelet tree? {#wavelet-applications .smaller}
+
+| Задача | Запрос | Время |
+|:---|:---|:---|
+| Перестановка [@navarro2014, § 4.2] |  На перестановке длины $n$ умеем находить $p[i]$ и $p^{-1}[i]$ с памятью $n\log_2 n$ бит. | $O(\log n)$ |
+| Прямоугольник [@navarro2014, § 4.3] | Сколько точек в прямоугольнике $(l, r)\times (b, t)? | $O(\log U)$ |
+| Квантиль [@navarro2014, § 6.2] | Какое значение в `A[l:r]` будет $k$-м по возрастанию? | $O(\log U)$ |
+| FM-индекс: WT над BWT [@ferragina2005] | Сколько раз в архиве встречается шаблон длины $m$? | $O(m d)$ |
+
+## Rank за $O(1)$, select за $O(\log\log n)$ {#bitvector-rank-select .smaller}
+
+:::: {.columns}
+::: {.column width="49%"}
+**Два уровня счётчиков** [@jacobson1989space]
+
+![](assets/rank-blocks.svg){width="98%" fig-alt="Весь битвектор B разбит на суперблоки по K бит. Выделенный суперблок показан крупнее: он разбит на базовые блоки по L бит."}
+
+- Суперблок: $K=\lceil(\log_2 n)^2\rceil$ бит. В $R_K$ храним ранг от начала $B$ до начала суперблока.
+- Базовый блок: $L=\lfloor(\log_2 n)/2\rfloor$ бит. В $R_L$ храним ранг до начала блока **от начала его суперблока**.
+:::
+
+::: {.column width="49%"}
+**Rank: два счётчика и таблица**
+
+$$\operatorname{rank}_1(B,i)=R_K[s]+R_L[b]+T[u,t].$$
+
+Здесь $s$ и $b$ нумеруют суперблок и базовый блок в $B$, а $t$ задаёт смещение внутри блока $u$. Таблица считает единицы в первых $t$ битах.
+
+**Select: сэмплы и таблицы на базовых блоках**
+
+Сохраняем позиции единиц с номерами $0,K,2K,\ldots$ и границу $n$. Единица с номером $k$ лежит в интервале сэмпла $\lfloor k/K\rfloor$.
+
+Базовый блок находим бинарным поиском между двумя сэмплами, позицию внутри блока берём из таблицы.
+:::
+::::
+
+## Размер индекса {#bitvector-index-space .smaller}
+
+$K=\lceil(\log_2 n)^2\rceil$, $L=\lfloor(\log_2 n)/2\rfloor$. Сэмпл ставим через $K$ **единиц**, суперблок начинается через $K$ **битов**.
+
+| Что храним | Сколько записей и какой длины | Всего бит |
+|:---|:---|:---|
+| Глобальные ранги $R_K$ | $O(n/K)$ по $O(\log n)$ бит | $O(n/\log n)$ |
+| Локальные ранги $R_L$ | $O(n/L)$ по $O(\log K)$ бит | $O(n\log\log n/\log n)$ |
+| Общие таблицы `rank` и `select` | $2^L$ рисунков, по $O(L)$ ответов длины $O(\log L)$ | $O(\sqrt n\log n\log\log n)$ |
+| Сэмплы и указатели на явные позиции | $O(n/K)$ по $O(\log n)$ бит | $O(n/\log n)$ |
+
+
+## Rank/select на практике {#bitvector-practice .smaller}
+
+:::: {.columns}
+::: {.column width="42%"}
+
+| Что выбираем | Практический ориентир |
+|:---|:---|
+| Базовый блок $L$ | На большинстве архитектур RAM подгружает блоками из 512 бит, внитри такого блока все что нужно можно сделать с помощью SIMD |
+| Суперблок $K$ | $2^{12} \ldots 2^{16}$ бит чтобы базовых блоков в суперблоке было не слишком много и при этом индекс суперблоков достаточно мал |
+| Обработка внутри блока | Для `rank` маскируем хвост и считаем единицы через `popcount`. Для `select` внутри 64 бит используем broadword или `PDEP` + `TZCNT`. |
+| Поиск блока для `select` | Линейный поиск с SIMD. |
+
+:::
+::: {.column width="56%"}
+
+| Реализация | Индекс / вектор | rank₁, нс | select₁, нс |
+|:---|---:|---:|---:|
+| Vigna rank9 + select9 [@Vigna2008] | 56,25 % | 50,0 | 209,2 |
+| SDSL rank-v + MCL (0 и 1) [@gog2014] | 48,49 % | 52,4 | 203,3 |
+| PASTA flat-fs (SIMD) [@Kurpicz2022] | 3,52 % | 68,5 | 168,8 |
+| SPIDER [@Laws2024] | 3,81 % | 54,7 | 134,5 |
+| Orzo [@HoughBhatele2025] | 2,49 % | 97,1 | 239,6 |
+| 3-star [@KurpiczEtAl2025] | 0,78 % | 152,7 | 246,6 |
+| Pixie [@Malkovsky2026Pixie] | 3,56 % | 62,2 | 145,6 |
+
+:::
+::::
+
+## Пример: succinct-массив {#succinct-array .smaller}
+
+Храним три непустые строки: `A = ["ab", "cde", "f"]`. В обоих вариантах значения лежат подряд: `V = abcdef`. Как прочитать `A[1]`?
+
+:::: {.columns}
+::: {.column width="48%"}
+**Массив смещений + значения**
+
+`P = [0, 2, 5, 6]`
+
+Первые три числа задают начала строк, последнее задаёт конец `V`.
+
+`V[P[1]:P[2]]` → `V[2:5]` → **`cde`**
+:::
+::: {.column width="48%"}
+**Битмапа + значения**
+
+`B = 1010011`
+
+Единицы стоят на тех же границах: 0, 2, 5 и 6. Вместо `P[i]` вычисляем $\operatorname{select}_1(B,i)$.
+
+Вторая и третья единицы стоят на позициях 2 и 5: снова получаем **`cde`**.
+:::
+::::
+
+::: {.takeaway}
+Для $n$ непустых строк общей длины $m$ массив смещений занимает $(n+1)\lceil\log_2(m+1)\rceil$ бит. Битмапа с индексом `select` занимает $m+1+o(m)$ бит. Чем чаще встречаются границы, тем выгоднее битмапа.
+:::
+
+## Level order unary degree sequence (LOUDS) {#louds .smaller}
+
+Нумеруем вершины по уровням с нуля. Для вершины с $d$ детьми пишем $1^d0$: одна единица на ребро, один ноль на вершину. Итого $2n-1$ бит без фиктивного корня.
+
+:::: {.columns}
+::: {.column width="45%"}
+**Группа вершины $v$** заканчивается на $e=\operatorname{select}_0(B,v)$. Её начало $s=0$ для корня, иначе $s=1+\operatorname{select}_0(B,v-1)$.
+
+$$\begin{aligned}
+\mathrm{degree}(v)&=e-s,\\
+\mathrm{child}(v,j)&=1+\operatorname{rank}_1(B,s)+j,\\
+\mathrm{parent}(v)&=\operatorname{rank}_0(B,\operatorname{select}_1(B,v-1)).
+\end{aligned}$$
+
+Дети нумеруются с $j=0$. У корня родителя нет.
+:::
+::: {.column width="53%"}
+```{=html}
+<svg id="louds-tree" viewBox="0 0 530 245" style="width:100%;display:block" role="img" aria-label="Дерево из девяти вершин: у корня и у вершины 3 по три ребёнка"></svg>
+<div id="louds-bits" role="group" aria-label="Выбрать группу битов вершины" style="display:flex;justify-content:center;gap:2px"></div>
+<p id="louds-result" style="text-align:center" aria-live="polite"></p>
+<script src="assets/tree-example.js"></script>
+<script src="assets/louds.js"></script>
+```
+:::
+::::
+
+## BP и DFUDS: одно дерево, две скобочные записи {#bp-dfuds .smaller}
+
+:::: {.columns}
+::: {.column width="51%"}
+**excess:** $E(i)=2\operatorname{rank}_{(}(S,i)-i$ на префиксе $S[0:i)$.
+
+| Операция | Общая формула для BP и DFUDS |
+|:---|:---|
+| `fwd(i,d)` | $\min\{j>i:E(j)=E(i)+d\}$ |
+| `bwd(i,d)` | $\max\{j<i:E(j)=E(i)+d\}$ |
+| `close(p)` | $\mathrm{fwd}(p,0)-1$ |
+| `open(q)` | $\mathrm{bwd}(q+1,0)$ |
+| `enclose(p)` | $\mathrm{bwd}(p,-1)$ |
+
+| [Операция](https://arxiv.org/html/0905.0768#S3) | BP: $v$ на `(` | DFUDS: группа $[v,q]$ |
+|:---|:---|:---|
+| `parent(v)` | $\mathrm{enclose}(v)$ | $1+\mathrm{prev}_{\tt )}(\mathrm{open}(v-1))$ |
+| `first_child(v)` | $v+1$ | $q+1$ |
+| `next_sibling(v)` | $\mathrm{fwd}(v,0)$ | $\mathrm{fwd}(v,-1)$ |
+| `child(v,i)` | $\mathrm{next\_sibling}^{i}(v+1)$ | $\mathrm{close}(q-1-i)+1$ |
+| `last_child(v)` | $\mathrm{open}(\mathrm{close}(v)-1)$ | $\mathrm{close}(v)+1$ |
+
+$\mathrm{prev}_{\tt )}(p)$: последняя `)` строго до $p$, либо $0$, если её нет.
+:::
+::: {.column width="47%"}
+```{=html}
+<svg id="paren-tree" viewBox="0 0 530 245" style="width:100%;display:block" aria-label="Выберите вершину дерева"></svg>
+<p><strong>BP:</strong> при входе пишем <code>(</code>, при выходе <code>)</code>.</p>
+<div id="bp-code" style="font:1.05em monospace"></div>
+<p><strong>DFUDS:</strong> сначала <code>(</code>, затем при входе в вершину с <i>d</i> детьми пишем <code>(<sup>d</sup>)</code>.</p>
+<div id="dfuds-code" style="font:1.05em monospace"></div>
+<script src="assets/paren-tree.js"></script>
+```
+:::
+::::
+
+## RmM-дерево {#rmm-tree .smaller}
+
+```{=html}
+<div id="rmm-input" role="group" aria-label="Скобки BP по позициям с нуля" style="display:grid;grid-template-columns:repeat(36,minmax(0,1fr));font:.72em monospace"></div>
+<svg id="rmm-view" viewBox="0 0 900 238" style="display:block;width:100%" role="img" aria-label="Троичное RmM-дерево: интервал, тройка Δ, m, M и скобки в листьях"></svg>
+<script src="assets/rmm-demo.js"></script>
+```
+
+:::: {.columns}
+::: {.column width="48%"}
+Лист хранит блок BP, внутренний узел K соседних блоков [@NavarroSadakane2014]. Тройка **$(\Delta,m,M)$** задаёт итоговое изменение баланса, минимум и максимум `excess` внутри блока.
+:::
+::: {.column width="48%"}
+Реализация $fwd/bwd$ представляет собой подъём с поиском нужного блока с последующим спуском.
+
+:::
+::::
+
+::: {.takeaway}
+Большинство операций навигации занимает $O(\log n / \log\log n)$ времени, в том числе $lca$, $depth$, размер поддерева, а также принадлежность одному дереву в случае леса.
+:::
+
+## Сколько бит нужно дереву из $n$ вершин? {#tree-space .smaller}
+
+:::: {.columns}
+::: {.column width="39%"}
+**Сколько разных деревьев?**
+
+| Число деревьев | $\log_2$ числа деревьев |
+|:---|:---|
+| **Каталан:** $C_{n-1}=\frac1n\binom{2n-2}{n-1}$ | $2n-\tfrac32\log_2 n+O(1)$ |
+| **Кэли:** $n^{n-2}$ | $(n-2)\log_2 n$ |
+
+Каталан считает упорядоченные корневые формы без меток. Кэли считает деревья на метках $1,\ldots,n$ без порядка детей и с заранее фиксированным корнем.
+:::
+::: {.column width="59%"}
+**Память для навигации, бит**
+
+| Представление | Только вниз | Вниз и к родителю | Нужен порядок? |
+|:---|---:|---:|:---|
+| Первый ребёнок + следующий брат | $2n\log_2 n$ | $3n\log_2 n$ | Нет |
+| CSR: смещения + номера детей | $2n\log_2 n$ | $3n\log_2 n$ | Нет |
+| CSR в ширину: только смещения | $n\log_2 n$ | $2n\log_2 n$ | Да |
+| Только родитель | N/a | $n\log_2 n$ | Нет |
+| LOUDS / BP / DFUDS | $2n+o(n)$ | $2n+o(n)$ | Да |
+
+Для перехода вверх за $O(1)$ в первых трёх строках добавлен массив родителей. В CSR с нумерацией в ширину родителя можно найти и без него, двоичным поиском по смещениям за $O(\log n)$.
+:::
+::::
+
+::: {.takeaway}
+LOUDS, BP и DFUDS кодируют **топологию**, грубо говоря две теоретические нижние границы деревьев различаются на перестановку.
+:::
+
+## Практичны ли succinct деревья? {#practical-trees .smaller}
+
+:::: {.columns}
+::: {.column width="49%"}
+**CSR (Compressed Sparse Row)**
+
+```cpp
+struct CsrTree {
+    std::vector<std::size_t> offset; // n + 1
+    std::vector<std::size_t> child;  // n − 1
+    std::vector<std::size_t> parent; // n
+};
+```
+
+Пусть `a = offset[v]`, `b = offset[v + 1]`. Дети лежат подряд в `child[a:b]`.
+
+| Операция | Доступ в CSR |
+|:---|:---|
+| Родитель | `parent[v]` |
+| $i$-й ребёнок | `child[a+i]` |
+
+:::
+::: {.column width="49%"}
+**Цена одного перехода по succinct-дереву**
+
+Переход к родителю, ребёнку или соседу часто требует **1–3 вызовов** `rank`, `select` или `fwd`. Позицию для следующего вызова узнаём из результата предыдущего.
+
+Каждый вызов может потребовать чтения **целого базового блока**: при размере 512 бит это 64 байта на блок, даже если нужен один номер вершины.
+:::
+::::
+
+## Как ускорить succinct-дерево? {#tree-locality .smaller}
+
+:::: {.columns}
+::: {.column width="47%"}
+**1. Кэширование и предвыборка**
+
+Оставляем дерево сжатым, а для небольшого участка храним явные связи. Несколько шагов подряд обходятся без повторных `rank`, `select` или `fwd`.
+
+
+- Если запросы к дереву -- спуск от корня к листу, то выгодно закэшировать несколько верхних слоев.
+- В DFUDS/BP маленькие занимают последовательные биты и могут быть распакованы
+:::
+::: {.column .fragment width="51%"}
+**2. Декомпозиция на блоки**
+
+![](assets/tree-locality.svg){width="100%" fig-alt="Дерево разбито на семь блоков. Выделенный путь проходит через A, C и G; пунктир отмечает переходы между блоками."}
+
+Дерево разбивается на блоки, блок кодируется непрерывной последовательностью, связь между блоками через дерево меньшего размера. Кодировка блока -- любая, которую легко распаковать. Наиболее удобная известная мне -- распаковка `LOUDS` в `CSR`.
+
+:::
+::::
+
+## Бенчмарки деревьев на $2^{26}$ вершинах {#tree-benchmarks .smaller}
+
+:::: {.columns}
+::: {.column width="32%"}
+**DFS с перечислением детей**  
+нс на вершину
+
+| Дерево | Без кэша | +512 КиБ |
+|:---|---:|---:|
+| Pointer | 52,6 нс | — |
+| BFS CSR | 26,8 нс | — |
+| DFUDS | 59,2 нс | 16,0 нс |
+| LOUDS | 71,7 нс | 49,0 нс |
+| BP | 50,8 нс | 15,6 нс |
+| ForestCover | 13,1 нс | 13,1 нс |
+:::
+::: {.column width="32%"}
+**Путь по дереву (корень → лист)**  
+нс на путь
+
+| Дерево | Без кэша | +512 КиБ |
+|:---|---:|---:|
+| Pointer | 66,7 нс | — |
+| BFS CSR | 59,4 нс | — |
+| DFUDS | 1 506,9 нс | 35,5 нс |
+| LOUDS | 276,6 нс | 31,2 нс |
+| BP | 4 103,8 нс | 35,6 нс |
+| ForestCover | 206,3 нс | 30,1 нс |
+:::
+::: {.column width="32%"}
+**Путь по дереву (случайная пара)**  
+мкс на путь
+
+| Дерево | Без кэша | +512 КиБ |
+|:---|---:|---:|
+| Pointer | 116,7 мкс | — |
+| BFS CSR | 397,0 мкс | — |
+| DFUDS | 325,4 мкс | 366,6 мкс |
+| LOUDS | 542,8 мкс | 578,9 мкс |
+| BP | 297,8 мкс | 225,0 мкс |
+| ForestCover | 223,2 мкс | 262,5 мкс |
+:::
+::::
+
+[Полные замеры](https://malkovsky.github.io/pixie/benchmarks_trees.html)
+
+## Динамические деревья {#dynamic-trees .smaller}
+
+:::: {.columns}
+::: {.column width="49%"}
+**Подвесим поддерево X к вершине C.**
+
+![](assets/graft-tree.svg){width="100%" fig-alt="У A двое детей: B и C, у B есть ребёнок D. После вставки у C появляется ребёнок X с детьми Y и Z."}
+
+```{=html}
+<p><strong>BP:</strong> <code>((())<u>()</u>)</code> → <code>((())<u>(</u><mark>(()())</mark><u>)</u>)</code></p>
+<p><strong>DFUDS:</strong> <code>((()()))</code> → <code>((()())<mark>(</mark>)<mark>(()))</mark></code></p>
+```
+:::
+::: {.column width="49%"}
+**Строка как дерево блоков**
+
+Листья хранят скобки, а размеры поддеревьев позволяют найти позицию вставки $i$. Разрезаем строку и соединяем три части:
+
+```python
+left, right = split(S, i)
+S = join(join(left, X), right)
+```
+
+Исходный treap [@AragonSeidel1989] делит дерево по ключу. [Неявный treap](https://cp-algorithms.com/data_structures/treap.html#implicit-treaps) с разрезанием по позиции относится к алгоритмическому фольклору. Его `split` и `join` занимают ожидаемое $O(\log n)$ времени. Альтернатива: RRB-tree [@Stucki2015RRB].
+
+В работе  [@NavarroSadakane2014] представлены продвинутые теоретические стратегии обновлений в B-дереве для поддержания памяти $\mathcal{O}(2n+n/log(n))$ в RmM-дереве, реализаций этих стратегий я нигде не видел.
+:::
+::::
+
+## Tiny pointers: что меняется в API аллокатора? {#tiny-pointers .smaller}
+
+Оба аллокатора работают с массивом из $n$ ячеек по $b$ бит.
+
+:::: {.columns}
+::: {.column width="48%"}
+**Обычный аллокатор**
+
+```text
+Allocate() → p
+Access(p)  → ячейка
+Free(p)
+```
+
+Аллокатор возвращает адрес `p`. Для выбора одной из $n$ ячеек нужно $\lceil\log_2 n\rceil$ бит.
+:::
+::: {.column width="48%"}
+**Tiny allocator** [@Bender2025TinyPointers]
+
+```text
+AllocateTiny(key)     → t
+Deref(key, t)         → p
+Access(Deref(key, t)) → ячейка
+FreeTiny(key, t)
+```
+
+При загрузке до $(1-1/k)n$ ячеек оптимальная длина `t`:
+
+- фиксированная: $\Theta(\log\log\log n + \log k)$ бит;
+- переменная: $\Theta(\log k)$ бит в ожидании.
+:::
+::::
+
+::: {.takeaway}
+Таблица занимает $nb+O(n)$ бит: массив и общие метаданные. При известном ключе достаточно хранить `t`: `Deref(key, t)` за $O(1)$ восстанавливает адрес, который не меняется до `FreeTiny`.
+:::
+
+## Литература {#wavelet-reading .smaller}
+
+::: {#refs}
+:::

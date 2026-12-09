@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 284" font-family="Georgia, serif" fill="#143642">
+  <defs>
+    <g id="block">
+      <rect x="-58" y="-15" width="116" height="59" rx="8" fill="inherit" stroke="currentColor"/>
+      <path d="M-24 29 0 0 24 29" fill="none" stroke="#76949d" stroke-width="2"/>
+      <g fill="white" stroke="#1d6f8c"><circle r="5"/><circle cx="-24" cy="29" r="5"/><circle cx="24" cy="29" r="5"/></g>
+    </g>
+    <g id="step" stroke="#ad5011" stroke-width="3" fill="#ffe3bd"><path d="M0 0 24 29"/><circle r="5"/><circle cx="24" cy="29" r="5"/></g>
+  </defs>
+  <g fill="#ebf7fa" color="#1d6f8c">
+    <use href="#block" x="140" y="116"/><use href="#block" x="70" y="210"/><use href="#block" x="210" y="210"/><use href="#block" x="350" y="210"/>
+  </g>
+  <g fill="#fff4de" color="#ad5011">
+    <use href="#block" x="280" y="22"/><use href="#block" x="420" y="116"/><use href="#block" x="490" y="210"/>
+  </g>
+  <g fill="none" stroke-dasharray="6 4" stroke-width="2">
+    <path d="M256 51 140 116 M116 145 70 210 M164 145 210 210 M396 145 350 210" stroke="#76949d"/>
+    <path d="M304 51 420 116 M444 145 490 210" stroke="#ad5011" stroke-width="3"/>
+  </g>
+  <use href="#step" x="280" y="22"/><use href="#step" x="420" y="116"/><use href="#step" x="490" y="210"/>
+  <g font-size="18"><text x="229" y="28">A</text><text x="89" y="122">B</text><text x="369" y="122">C</text><text x="19" y="216">D</text><text x="159" y="216">E</text><text x="299" y="216">F</text><text x="439" y="216">G</text></g>
+  <text x="280" y="279" text-anchor="middle" font-size="18">Путь A → C → G: два перехода между блоками</text>
+</svg>
