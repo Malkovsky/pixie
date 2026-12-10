@@ -2,6 +2,7 @@
 #include <pixie/tree/experimental/forest256_insert.h>
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
@@ -14,6 +15,89 @@ namespace {
 
 namespace forest256 = pixie::tree::detail::forest256;
 namespace insertion = pixie::tree::experimental::forest256_insert;
+
+#ifdef PIXIE_AVX2_SUPPORT
+TEST(Forest256Insert, Avx2BitInsertionMatchesScalar) {
+  std::mt19937_64 rng(42);
+  for (std::size_t sample = 0; sample < 8; ++sample) {
+    std::array<uint64_t, 8> original;
+    for (uint64_t& word : original) {
+      word = rng();
+    }
+    for (std::size_t position = 0; position < 512; ++position) {
+      for (bool bit : {false, true}) {
+        auto scalar = original;
+        auto avx2 = original;
+        insertion::detail::insert_bit_scalar(scalar.data(), position, bit);
+        insertion::detail::insert_bit_avx2_codex(avx2.data(), position, bit);
+        EXPECT_EQ(avx2, scalar) << "sample=" << sample
+                                << " position=" << position << " bit=" << bit;
+      }
+    }
+  }
+}
+
+TEST(Forest256Insert, Avx2ZeroSelectMatchesBitScan) {
+  const auto check = [](const std::array<uint64_t, 8>& words) {
+    std::size_t rank = 0;
+    EXPECT_EQ(insertion::detail::select_zero_avx2_codex(words.data(), 0), 512u);
+    for (std::size_t position = 0; position < 512; ++position) {
+      if (((words[position >> 6] >> (position & 63)) & 1ULL) == 0) {
+        ++rank;
+        EXPECT_EQ(insertion::detail::select_zero_avx2_codex(words.data(), rank),
+                  position)
+            << "rank=" << rank;
+      }
+    }
+    EXPECT_EQ(insertion::detail::select_zero_avx2_codex(words.data(), rank + 1),
+              512u);
+  };
+
+  std::array<uint64_t, 8> words{};
+  check(words);
+  words.fill(~uint64_t{0});
+  check(words);
+  std::mt19937_64 rng(43);
+  for (std::size_t sample = 0; sample < 8; ++sample) {
+    for (uint64_t& word : words) {
+      word = rng();
+    }
+    check(words);
+  }
+}
+#endif
+
+TEST(Forest256Insert, ScalarZeroSelectMatchesBitScan) {
+  const auto check = [](const std::array<uint64_t, 8>& words) {
+    std::size_t rank = 0;
+    EXPECT_EQ(insertion::detail::select_zero_scalar(words.data(), 0), 512u);
+    for (std::size_t position = 0; position < 512; ++position) {
+      if (((words[position >> 6] >> (position & 63)) & 1ULL) == 0) {
+        ++rank;
+        EXPECT_EQ(insertion::detail::select_zero_scalar(words.data(), rank),
+                  position)
+            << "rank=" << rank;
+      }
+    }
+    EXPECT_EQ(insertion::detail::select_zero_scalar(words.data(), rank + 1),
+              512u);
+  };
+
+  std::array<uint64_t, 8> words{};
+  check(words);
+  words.fill(~uint64_t{0});
+  check(words);
+  words = {0, ~uint64_t{0}, 0, ~uint64_t{0}, 0, ~uint64_t{0}, 0,
+           ~uint64_t{0}};
+  check(words);
+  std::mt19937_64 rng(44);
+  for (std::size_t sample = 0; sample < 8; ++sample) {
+    for (uint64_t& word : words) {
+      word = rng();
+    }
+    check(words);
+  }
+}
 
 struct ReferenceForest {
   explicit ReferenceForest(std::size_t roots)
@@ -57,7 +141,9 @@ TEST(Forest256Insert, MatchesReferenceThroughCapacity) {
   for (std::size_t roots : {1u, 3u}) {
     ReferenceForest reference(roots);
     auto encoded = reference.encode();
+    auto avx2_encoded = encoded;
     std::size_t count = roots;
+    std::size_t avx2_count = roots;
     std::mt19937 rng(static_cast<unsigned>(roots));
 
     while (count < 256) {
@@ -69,14 +155,22 @@ TEST(Forest256Insert, MatchesReferenceThroughCapacity) {
       const std::size_t expected_index = reference.insert(parent, rank);
       const auto actual_index =
           insertion::insert_leaf_scalar(encoded, count, roots, parent, rank);
+      const auto select0_index = insertion::insert_leaf_select0(
+          avx2_encoded, avx2_count, roots, parent, rank);
 
       ASSERT_TRUE(actual_index.has_value());
       EXPECT_EQ(*actual_index, expected_index);
+      EXPECT_EQ(select0_index, actual_index);
+      EXPECT_EQ(avx2_count, count);
       EXPECT_EQ(count, reference.children.size());
       const auto expected = reference.encode();
       EXPECT_TRUE(std::equal(std::begin(encoded.words), std::end(encoded.words),
                              std::begin(expected.words)))
           << "roots=" << roots << " count=" << count;
+      EXPECT_TRUE(std::equal(std::begin(avx2_encoded.words),
+                             std::end(avx2_encoded.words),
+                             std::begin(expected.words)))
+          << "AVX2 roots=" << roots << " count=" << count;
     }
 
     const auto before = encoded;
@@ -85,13 +179,19 @@ TEST(Forest256Insert, MatchesReferenceThroughCapacity) {
     EXPECT_EQ(count, 256u);
     EXPECT_TRUE(std::equal(std::begin(encoded.words), std::end(encoded.words),
                            std::begin(before.words)));
+    EXPECT_EQ(
+        insertion::insert_leaf_select0(avx2_encoded, avx2_count, roots, 0, 0),
+        std::nullopt);
+    EXPECT_EQ(avx2_count, 256u);
   }
 }
 
 TEST(Forest256Insert, InsertsAcrossWideSiblingGroup) {
   ReferenceForest reference(1);
   auto encoded = reference.encode();
+  auto avx2_encoded = encoded;
   std::size_t count = 1;
+  std::size_t avx2_count = 1;
 
   while (count < 256) {
     const std::size_t degree = count - 1;
@@ -100,13 +200,21 @@ TEST(Forest256Insert, InsertsAcrossWideSiblingGroup) {
     const std::size_t expected_index = reference.insert(0, rank);
     const auto actual_index =
         insertion::insert_leaf_scalar(encoded, count, 1, 0, rank);
+    const auto select0_index =
+        insertion::insert_leaf_select0(avx2_encoded, avx2_count, 1, 0, rank);
 
     ASSERT_TRUE(actual_index.has_value());
     EXPECT_EQ(*actual_index, expected_index);
+    EXPECT_EQ(select0_index, actual_index);
+    EXPECT_EQ(avx2_count, count);
     const auto expected = reference.encode();
     EXPECT_TRUE(std::equal(std::begin(encoded.words), std::end(encoded.words),
                            std::begin(expected.words)))
         << "count=" << count;
+    EXPECT_TRUE(std::equal(std::begin(avx2_encoded.words),
+                           std::end(avx2_encoded.words),
+                           std::begin(expected.words)))
+        << "AVX2 count=" << count;
   }
 }
 
@@ -121,6 +229,12 @@ TEST(Forest256Insert, RejectsInvalidPositionsWithoutMutation) {
   EXPECT_THROW((void)insertion::insert_leaf_scalar(encoded, count, 1, 0, 1),
                std::out_of_range);
   EXPECT_THROW((void)insertion::insert_leaf_scalar(encoded, count, 2, 0, 0),
+               std::invalid_argument);
+  EXPECT_THROW((void)insertion::insert_leaf_select0(encoded, count, 1, 1, 0),
+               std::out_of_range);
+  EXPECT_THROW((void)insertion::insert_leaf_select0(encoded, count, 1, 0, 1),
+               std::out_of_range);
+  EXPECT_THROW((void)insertion::insert_leaf_select0(encoded, count, 2, 0, 0),
                std::invalid_argument);
   EXPECT_EQ(count, 1u);
   EXPECT_TRUE(std::equal(std::begin(encoded.words), std::end(encoded.words),
