@@ -8,7 +8,6 @@
 #include <iterator>
 #include <optional>
 #include <random>
-#include <stdexcept>
 #include <vector>
 
 namespace {
@@ -16,7 +15,7 @@ namespace {
 namespace forest256 = pixie::tree::detail::forest256;
 namespace insertion = pixie::tree::experimental::forest256_insert;
 
-#ifdef PIXIE_AVX2_SUPPORT
+#ifdef __AVX2__
 TEST(Forest256Insert, Avx2BitInsertionMatchesScalar) {
   std::mt19937_64 rng(42);
   for (std::size_t sample = 0; sample < 8; ++sample) {
@@ -29,7 +28,7 @@ TEST(Forest256Insert, Avx2BitInsertionMatchesScalar) {
         auto scalar = original;
         auto avx2 = original;
         insertion::detail::insert_bit_scalar(scalar.data(), position, bit);
-        insertion::detail::insert_bit_avx2_codex(avx2.data(), position, bit);
+        insertion::detail::insert_bit_avx2(avx2.data(), position, bit);
         EXPECT_EQ(avx2, scalar) << "sample=" << sample
                                 << " position=" << position << " bit=" << bit;
       }
@@ -188,24 +187,24 @@ TEST(Forest256Insert, InsertsAcrossWideSiblingGroup) {
   }
 }
 
-TEST(Forest256Insert, RejectsInvalidPositionsWithoutMutation) {
+TEST(Forest256Insert, ReturnsNulloptForInvalidPositionsWithoutMutation) {
   ReferenceForest reference(1);
   auto encoded = reference.encode();
   const auto before = encoded;
   std::size_t count = 1;
 
-  EXPECT_THROW((void)insertion::insert_leaf_scalar(encoded, count, 1, 1, 0),
-               std::out_of_range);
-  EXPECT_THROW((void)insertion::insert_leaf_scalar(encoded, count, 1, 0, 1),
-               std::out_of_range);
-  EXPECT_THROW((void)insertion::insert_leaf_scalar(encoded, count, 2, 0, 0),
-               std::invalid_argument);
-  EXPECT_THROW((void)insertion::insert_leaf_select0(encoded, count, 1, 1, 0),
-               std::out_of_range);
-  EXPECT_THROW((void)insertion::insert_leaf_select0(encoded, count, 1, 0, 1),
-               std::out_of_range);
-  EXPECT_THROW((void)insertion::insert_leaf_select0(encoded, count, 2, 0, 0),
-               std::invalid_argument);
+  EXPECT_EQ(insertion::insert_leaf_scalar(encoded, count, 1, 1, 0),
+            std::nullopt);
+  EXPECT_EQ(insertion::insert_leaf_scalar(encoded, count, 1, 0, 1),
+            std::nullopt);
+  EXPECT_EQ(insertion::insert_leaf_scalar(encoded, count, 2, 0, 0),
+            std::nullopt);
+  EXPECT_EQ(insertion::insert_leaf_select0(encoded, count, 1, 1, 0),
+            std::nullopt);
+  EXPECT_EQ(insertion::insert_leaf_select0(encoded, count, 1, 0, 1),
+            std::nullopt);
+  EXPECT_EQ(insertion::insert_leaf_select0(encoded, count, 2, 0, 0),
+            std::nullopt);
   EXPECT_EQ(count, 1u);
   EXPECT_TRUE(std::equal(std::begin(encoded.words), std::end(encoded.words),
                          std::begin(before.words)));

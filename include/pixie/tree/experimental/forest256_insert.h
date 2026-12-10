@@ -5,9 +5,8 @@
 #include <bit>
 #include <cstddef>
 #include <optional>
-#include <stdexcept>
 
-#ifdef PIXIE_AVX2_SUPPORT
+#ifdef __AVX2__
 #include <immintrin.h>
 #endif
 
@@ -15,9 +14,14 @@ namespace pixie::tree::experimental::forest256_insert {
 
 namespace detail {
 
-// inserting 0/1 bit into uint64_t[8]
-
-inline void insert_bit_scalar(uint64_t words[8],
+/**
+ * @brief Insert a bit into an eight-word block using scalar operations.
+ * @param words Pointer to eight writable 64-bit words.
+ * @param position Bit position in [0, 512), numbered from the low bit.
+ * @param bit Value to insert; the last bit of the block is discarded.
+ * @pre words points to eight writable words and position is less than 512.
+ */
+inline void insert_bit_scalar(uint64_t* words,
                               std::size_t position,
                               bool bit) noexcept {
   const unsigned word = position >> 6;
@@ -33,10 +37,17 @@ inline void insert_bit_scalar(uint64_t words[8],
   words[word] = prefix | (suffix << 1) | (static_cast<uint64_t>(bit) << offset);
 }
 
-#ifdef PIXIE_AVX2_SUPPORT
-inline void insert_bit_avx2_codex(uint64_t words[8],
-                                  std::size_t position,
-                                  bool bit) noexcept {
+#ifdef __AVX2__
+/**
+ * @brief Insert a bit into an eight-word block using AVX2 operations.
+ * @param words Pointer to eight writable 64-bit words.
+ * @param position Bit position in [0, 512), numbered from the low bit.
+ * @param bit Value to insert; the last bit of the block is discarded.
+ * @pre words points to eight writable words and position is less than 512.
+ */
+inline void insert_bit_avx2(uint64_t* words,
+                            std::size_t position,
+                            bool bit) noexcept {
   const std::size_t word = position >> 6;
   const unsigned offset = position & 63;
   const uint64_t original = words[word];
@@ -71,11 +82,18 @@ inline void insert_bit_avx2_codex(uint64_t words[8],
 }
 #endif
 
-inline void insert_bit(uint64_t words[8],
+/**
+ * @brief Insert a bit using the available scalar or AVX2 implementation.
+ * @param words Pointer to eight writable 64-bit words.
+ * @param position Bit position in [0, 512), numbered from the low bit.
+ * @param bit Value to insert; the last bit of the block is discarded.
+ * @pre words points to eight writable words and position is less than 512.
+ */
+inline void insert_bit(uint64_t* words,
                        std::size_t position,
                        bool bit) noexcept {
-#ifdef PIXIE_AVX2_SUPPORT
-  insert_bit_avx2_codex(words, position, bit);
+#ifdef __AVX2__
+  insert_bit_avx2(words, position, bit);
 #else
   insert_bit_scalar(words, position, bit);
 #endif
@@ -92,28 +110,26 @@ inline void insert_bit(uint64_t words[8],
  * @param parent Local BFS index of the new leaf's parent.
  * @param child_rank Zero-based position among the parent's children, from zero
  * through its current degree.
- * @return New leaf's local BFS index, or std::nullopt when the forest is full.
- * @throws std::invalid_argument If the counts are invalid, the root count does
- * not match the encoding, or a required delimiter is missing.
- * @throws std::out_of_range If the parent or child position is invalid.
+ * @return New leaf's local BFS index, or std::nullopt if the forest is full,
+ * the counts or positions are invalid, or the encoding is inconsistent.
  *
- * A full forest must remain unchanged. After a successful insertion, existing
- * BFS indices may change. The caller must provide a valid forest and indices.
+ * A failed insertion leaves the forest and count unchanged. After a successful
+ * insertion, existing BFS indices may change.
  */
 [[nodiscard]] inline std::optional<std::size_t> insert_leaf_scalar(
     pixie::tree::detail::forest256::LoudsForest256& forest,
     std::size_t& count,
     std::size_t root_count,
     std::size_t parent,
-    std::size_t child_rank) {
+    std::size_t child_rank) noexcept {
   if (count == 256) {
     return std::nullopt;
   }
   if (count == 0 || count > 256 || root_count == 0 || root_count > count) {
-    throw std::invalid_argument("invalid Forest256 node or root count");
+    return std::nullopt;
   }
   if (parent >= count) {
-    throw std::out_of_range("Forest256 parent index");
+    return std::nullopt;
   }
 
   constexpr std::size_t kNotFound = 512;
@@ -133,7 +149,7 @@ inline void insert_bit(uint64_t words[8],
 
     ++zeros;
     if (zeros == 1 && ones != root_count) {
-      throw std::invalid_argument("Forest256 root count does not match encoding");
+      return std::nullopt;
     }
 
     if (zeros == parent + 1) {
@@ -143,7 +159,7 @@ inline void insert_bit(uint64_t words[8],
 
     if (zeros == parent + 2) {
       if (child_rank > position - group_start) {
-        throw std::out_of_range("Forest256 child position");
+        return std::nullopt;
       }
 
       one_position = group_start + child_rank;
@@ -156,7 +172,7 @@ inline void insert_bit(uint64_t words[8],
   }
 
   if (one_position == kNotFound || zero_position == kNotFound) {
-    throw std::invalid_argument("invalid Forest256 LOUDS encoding");
+    return std::nullopt;
   }
 
   detail::insert_bit(forest.words, zero_position, /* ')' == 0 == */ false);
@@ -168,43 +184,44 @@ inline void insert_bit(uint64_t words[8],
 /**
  * @brief Insert a leaf by locating LOUDS delimiters with select-zero.
  *
- * Uses the same inputs, result, and error conditions as insert_leaf_scalar.
+ * Uses the same inputs and result as insert_leaf_scalar. Invalid input returns
+ * std::nullopt without changing the forest or count.
  */
 [[nodiscard]] inline std::optional<std::size_t> insert_leaf_select0(
     pixie::tree::detail::forest256::LoudsForest256& forest,
     std::size_t& count,
     std::size_t root_count,
     std::size_t parent,
-    std::size_t child_rank) {
+    std::size_t child_rank) noexcept {
   if (count == 256) {
     return std::nullopt;
   }
   if (count == 0 || count > 256 || root_count == 0 || root_count > count) {
-    throw std::invalid_argument("invalid Forest256 node or root count");
+    return std::nullopt;
   }
   if (parent >= count) {
-    throw std::out_of_range("Forest256 parent index");
+    return std::nullopt;
   }
 
   const std::size_t root_end = ::select0_512(forest.words, 0);
   if (root_end != root_count) {
-    throw std::invalid_argument("Forest256 root count does not match encoding");
+    return std::nullopt;
   }
 
   const std::size_t previous_end = ::select0_512(forest.words, parent);
   const std::size_t parent_end = ::select0_512(forest.words, parent + 1);
   if (previous_end > 2 * count || parent_end > 2 * count) {
-    throw std::invalid_argument("invalid Forest256 LOUDS encoding");
+    return std::nullopt;
   }
   const std::size_t group_start = previous_end + 1;
   if (child_rank > parent_end - group_start) {
-    throw std::out_of_range("Forest256 child position");
+    return std::nullopt;
   }
 
   const std::size_t inserted_index = group_start - (parent + 1) + child_rank;
   const std::size_t preceding_end = ::select0_512(forest.words, inserted_index);
   if (preceding_end > 2 * count) {
-    throw std::invalid_argument("invalid Forest256 LOUDS encoding");
+    return std::nullopt;
   }
 
   detail::insert_bit(forest.words, preceding_end + 1, /* ')' == 0 == */ false);
