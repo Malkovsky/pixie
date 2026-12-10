@@ -37,50 +37,19 @@ TEST(Forest256Insert, Avx2BitInsertionMatchesScalar) {
   }
 }
 
-TEST(Forest256Insert, Avx2ZeroSelectMatchesBitScan) {
-  const auto check = [](const std::array<uint64_t, 8>& words) {
-    std::size_t rank = 0;
-    EXPECT_EQ(insertion::detail::select_zero_avx2_codex(words.data(), 0), 512u);
-    for (std::size_t position = 0; position < 512; ++position) {
-      if (((words[position >> 6] >> (position & 63)) & 1ULL) == 0) {
-        ++rank;
-        EXPECT_EQ(insertion::detail::select_zero_avx2_codex(words.data(), rank),
-                  position)
-            << "rank=" << rank;
-      }
-    }
-    EXPECT_EQ(insertion::detail::select_zero_avx2_codex(words.data(), rank + 1),
-              512u);
-  };
 
-  std::array<uint64_t, 8> words{};
-  check(words);
-  words.fill(~uint64_t{0});
-  check(words);
-  std::mt19937_64 rng(43);
-  for (std::size_t sample = 0; sample < 8; ++sample) {
-    for (uint64_t& word : words) {
-      word = rng();
-    }
-    check(words);
-  }
-}
 #endif
 
-TEST(Forest256Insert, ScalarZeroSelectMatchesBitScan) {
+TEST(Forest256Insert, PixieSelect0MatchesBitScan) {
   const auto check = [](const std::array<uint64_t, 8>& words) {
-    std::size_t rank = 0;
-    EXPECT_EQ(insertion::detail::select_zero_scalar(words.data(), 0), 512u);
+    std::size_t rank0 = 0;
     for (std::size_t position = 0; position < 512; ++position) {
       if (((words[position >> 6] >> (position & 63)) & 1ULL) == 0) {
-        ++rank;
-        EXPECT_EQ(insertion::detail::select_zero_scalar(words.data(), rank),
-                  position)
-            << "rank=" << rank;
+        EXPECT_EQ(::select0_512(words.data(), rank0), position)
+            << "zero-based rank=" << rank0;
+        ++rank0;
       }
     }
-    EXPECT_EQ(insertion::detail::select_zero_scalar(words.data(), rank + 1),
-              512u);
   };
 
   std::array<uint64_t, 8> words{};
@@ -98,6 +67,7 @@ TEST(Forest256Insert, ScalarZeroSelectMatchesBitScan) {
     check(words);
   }
 }
+
 
 struct ReferenceForest {
   explicit ReferenceForest(std::size_t roots)
