@@ -1,6 +1,6 @@
 #include <gtest/gtest.h>
 #include <pixie/tree/experimental/forest256_insert.h>
-#include <pixie/tree/experimental/mutable_louds_forest256.h>
+#include <pixie/tree/experimental/mutable_louds_tree256.h>
 
 #include <algorithm>
 #include <array>
@@ -204,10 +204,10 @@ TEST(Forest256Insert, ReturnsNulloptForInvalidPositionsWithoutMutation) {
 }
 
 TEST(Forest256Insert, OwningApiNavigatesAfterRepeatedEdits) {
-  pixie::tree::experimental::MutableLoudsForest256 forest;
+  pixie::tree::experimental::MutableLoudsTree256 forest;
   const auto root = forest.root();
   EXPECT_EQ(forest.size(), 1u);
-  EXPECT_EQ(forest.parent(root), std::nullopt);
+  EXPECT_EQ(forest.parent(root), root);
 
   const auto left = forest.try_insert_leaf(root, 0);
   ASSERT_TRUE(left.has_value());
@@ -226,14 +226,47 @@ TEST(Forest256Insert, OwningApiNavigatesAfterRepeatedEdits) {
 
   const auto leaf = forest.try_insert_leaf(*middle, 0);
   ASSERT_EQ(leaf, 4u);
-  EXPECT_EQ(forest.parent(*leaf), middle);
+  EXPECT_EQ(forest.parent(*leaf), *middle);
   EXPECT_EQ(forest.child(*middle, 0), *leaf);
   EXPECT_EQ(forest.parent(5), current_right);
   EXPECT_EQ(forest.size(), 6u);
+  EXPECT_EQ(forest.parentheses(), "(()(())(()))");
+  EXPECT_EQ(forest.tree_path(*left, 5),
+            (std::vector<std::size_t>{*left, root, current_right, 5}));
+  for (std::size_t i = 0; i < forest.size(); ++i) {
+    EXPECT_EQ(forest.number(forest.find_by_number(i)), i);
+  }
+
+  auto view = forest.navigate(root);
+  const auto root_view = view;
+  std::vector<std::size_t> children;
+  view.for_each_child([&](std::size_t child) {
+    children.push_back(child);
+    view.reset(child);
+  });
+  EXPECT_EQ(children,
+            (std::vector<std::size_t>{*left, *middle, current_right}));
+  EXPECT_TRUE(root_view.is_root());
+  EXPECT_EQ(view.number(), current_right);
+  EXPECT_TRUE(view.is_last_child());
+  EXPECT_EQ(view.first_child(), 5u);
+  view.reset(*left);
+  EXPECT_TRUE(view.is_leaf());
+  EXPECT_THROW((void)view.first_child(), std::out_of_range);
+  EXPECT_FALSE(view.is_last_child());
+  EXPECT_EQ(view.next_sibling(), *middle);
+
+  auto path = pixie::tree::experimental::MutableLoudsTree256::PathView(forest);
+  path.move_to_first_child();
+  path.move_to_next_sibling();
+  path.move_to_first_child();
+  EXPECT_EQ(path.node(), *leaf);
+  path.move_to_parent();
+  EXPECT_EQ(path.node(), *middle);
 }
 
 TEST(Forest256Insert, OwningApiChecksPositionsAndCapacity) {
-  pixie::tree::experimental::MutableLoudsForest256 forest;
+  pixie::tree::experimental::MutableLoudsTree256 forest;
   const auto root = forest.root();
   EXPECT_EQ(forest.try_insert_leaf(1, 0), std::nullopt);
   EXPECT_EQ(forest.try_insert_leaf(root, 1), std::nullopt);
@@ -253,8 +286,35 @@ TEST(Forest256Insert, OwningApiChecksPositionsAndCapacity) {
   EXPECT_EQ(forest.child(root, 254), 255u);
   EXPECT_EQ(forest.parent(255), root);
   EXPECT_EQ(forest.degree(255), 0u);
+  EXPECT_TRUE(forest.is_last_child(255));
+  EXPECT_THROW((void)forest.next_sibling(255), std::out_of_range);
   EXPECT_THROW((void)forest.child(root, 255), std::out_of_range);
   EXPECT_THROW((void)forest.parent(256), std::out_of_range);
+}
+
+TEST(Forest256Insert, BuildsAndEditsTreeFromBfsDegrees) {
+  using Tree = pixie::tree::experimental::MutableLoudsTree256;
+  const std::array<std::uint16_t, 4> degrees{2, 1, 0, 0};
+  auto tree = Tree::from_bfs_degrees(degrees);
+  EXPECT_EQ(tree.size(), degrees.size());
+  EXPECT_EQ(tree.parentheses(), "((())())");
+
+  const auto leaf = tree.try_insert_leaf(tree.root(), 1);
+  ASSERT_EQ(leaf, 2u);
+  EXPECT_EQ(tree.child(tree.root(), 1), *leaf);
+  EXPECT_EQ(tree.parentheses(), "((())()())");
+}
+
+TEST(Forest256Insert, RejectsInvalidBfsDegrees) {
+  using Tree = pixie::tree::experimental::MutableLoudsTree256;
+  const std::array<std::uint16_t, 257> oversized{};
+  const std::array<std::uint16_t, 3> disconnected{0, 2, 0};
+  const std::array<std::uint16_t, 2> too_many_children{2, 0};
+  EXPECT_THROW(Tree::from_bfs_degrees({}), std::invalid_argument);
+  EXPECT_THROW(Tree::from_bfs_degrees(oversized), std::invalid_argument);
+  EXPECT_THROW(Tree::from_bfs_degrees(disconnected), std::invalid_argument);
+  EXPECT_THROW(Tree::from_bfs_degrees(too_many_children),
+               std::invalid_argument);
 }
 
 }  // namespace
