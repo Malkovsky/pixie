@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 #include <pixie/tree/experimental/forest256_insert.h>
+#include <pixie/tree/experimental/mutable_louds_forest256.h>
 
 #include <algorithm>
 #include <array>
@@ -8,6 +9,7 @@
 #include <iterator>
 #include <optional>
 #include <random>
+#include <stdexcept>
 #include <vector>
 
 namespace {
@@ -199,6 +201,60 @@ TEST(Forest256Insert, ReturnsNulloptForInvalidPositionsWithoutMutation) {
   EXPECT_EQ(count, 1u);
   EXPECT_TRUE(std::equal(std::begin(encoded.words), std::end(encoded.words),
                          std::begin(before.words)));
+}
+
+TEST(Forest256Insert, OwningApiNavigatesAfterRepeatedEdits) {
+  pixie::tree::experimental::MutableLoudsForest256 forest;
+  const auto root = forest.root();
+  EXPECT_EQ(forest.size(), 1u);
+  EXPECT_EQ(forest.parent(root), std::nullopt);
+
+  const auto left = forest.try_insert_leaf(root, 0);
+  ASSERT_TRUE(left.has_value());
+  const auto right = forest.try_insert_leaf(root, 1);
+  ASSERT_EQ(right, 2u);
+  ASSERT_EQ(forest.try_insert_leaf(*right, 0), 3u);
+
+  const auto middle = forest.try_insert_leaf(root, 1);
+  ASSERT_EQ(middle, 2u);
+  EXPECT_EQ(forest.degree(root), 3u);
+  EXPECT_EQ(forest.child(root, 0), *left);
+  EXPECT_EQ(forest.child(root, 1), *middle);
+  const auto current_right = forest.child(root, 2);
+  EXPECT_EQ(current_right, *right + 1);
+  EXPECT_EQ(forest.child(current_right, 0), 4u);
+
+  const auto leaf = forest.try_insert_leaf(*middle, 0);
+  ASSERT_EQ(leaf, 4u);
+  EXPECT_EQ(forest.parent(*leaf), middle);
+  EXPECT_EQ(forest.child(*middle, 0), *leaf);
+  EXPECT_EQ(forest.parent(5), current_right);
+  EXPECT_EQ(forest.size(), 6u);
+}
+
+TEST(Forest256Insert, OwningApiChecksPositionsAndCapacity) {
+  pixie::tree::experimental::MutableLoudsForest256 forest;
+  const auto root = forest.root();
+  EXPECT_EQ(forest.try_insert_leaf(1, 0), std::nullopt);
+  EXPECT_EQ(forest.try_insert_leaf(root, 1), std::nullopt);
+  EXPECT_EQ(forest.size(), 1u);
+  EXPECT_THROW((void)forest.degree(1), std::out_of_range);
+  EXPECT_THROW((void)forest.child(root, 0), std::out_of_range);
+  EXPECT_THROW((void)forest.parent(1), std::out_of_range);
+
+  for (std::size_t index = 1; index < 256; ++index) {
+    ASSERT_EQ(forest.try_insert_leaf(root, index - 1), index);
+  }
+  ASSERT_EQ(forest.size(), 256u);
+  EXPECT_EQ(forest.try_insert_leaf(root, 0), std::nullopt);
+  EXPECT_EQ(forest.size(), 256u);
+  EXPECT_EQ(forest.degree(root), 255u);
+  EXPECT_EQ(forest.child(root, 0), 1u);
+  EXPECT_EQ(forest.child(root, 254), 255u);
+  EXPECT_EQ(forest.parent(255), root);
+  EXPECT_EQ(forest.degree(255), 0u);
+  EXPECT_THROW((void)forest.child(root, 255), std::out_of_range);
+  EXPECT_THROW((void)forest.parent(256), std::out_of_range);
 }
 
 }  // namespace
