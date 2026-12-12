@@ -333,6 +333,7 @@ if (PIXIE_TESTS)
 
     add_executable(tree_tests
             src/tests/forest256_tests.cpp
+            src/tests/forest256_insert_tests.cpp
             src/tests/ordinal_forest256_tests.cpp
             src/tests/tree_part_tests.cpp
             src/tests/tree_tests.cpp)
@@ -583,6 +584,7 @@ if (PIXIE_BENCHMARKS)
             ${PIXIE_DIAGNOSTICS_LIBS})
 
     add_executable(tree_experimental_benchmarks EXCLUDE_FROM_ALL
+            src/benchmarks/forest256_insert_benchmarks.cpp
             src/benchmarks/tree_experimental_benchmarks.cpp)
     target_include_directories(tree_experimental_benchmarks PRIVATE include)
     target_link_libraries(tree_experimental_benchmarks
