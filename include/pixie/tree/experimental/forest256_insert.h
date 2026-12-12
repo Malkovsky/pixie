@@ -2,7 +2,6 @@
 
 #include <pixie/tree/detail/forest256_simd.h>
 
-#include <bit>
 #include <cstddef>
 #include <optional>
 
@@ -106,12 +105,14 @@ inline void insert_bit(uint64_t* words,
  *
  * @param forest Encoded forest to update.
  * @param count Number of nodes; incremented after a successful insertion.
- * @param root_count Number of roots, unchanged by insertion.
  * @param parent Local BFS index of the new leaf's parent.
  * @param child_rank Zero-based position among the parent's children, from zero
  * through its current degree.
- * @return New leaf's local BFS index, or std::nullopt if the forest is full,
- * the counts or positions are invalid, or the encoding is inconsistent.
+ * @pre The forest uses the padded LOUDS encoding produced by
+ * encode_louds_forest256, with valid BFS topology and a node count matching
+ * @p count.
+ * @return New leaf's local BFS index, or std::nullopt if the forest is full
+ * or @p parent or @p child_rank is out of range.
  *
  * A failed insertion leaves the forest and count unchanged. After a successful
  * insertion, existing BFS indices may change.
@@ -119,42 +120,27 @@ inline void insert_bit(uint64_t* words,
 [[nodiscard]] inline std::optional<std::size_t> insert_leaf_scalar(
     pixie::tree::detail::forest256::LoudsForest256& forest,
     std::size_t& count,
-    std::size_t root_count,
     std::size_t parent,
     std::size_t child_rank) noexcept {
-  if (count == 256) {
-    return std::nullopt;
-  }
-  if (count == 0 || count > 256 || root_count == 0 || root_count > count) {
-    return std::nullopt;
-  }
-  if (parent >= count) {
+  if (count == 256 || parent >= count) {
     return std::nullopt;
   }
 
   constexpr std::size_t kNotFound = 512;
   std::size_t group_start = 0;
   std::size_t one_position = kNotFound;
-  std::size_t zero_position = kNotFound;
   std::size_t inserted_index = 0;
-  std::size_t ones = 0;
   std::size_t zeros = 0;
 
   for (std::size_t position = 0; position <= 2 * count; ++position) {
     const bool bit = (forest.words[position >> 6] >> (position & 63)) & 1ULL;
     if (bit) {
-      ++ones;
       continue;
     }
 
     ++zeros;
-    if (zeros == 1 && ones != root_count) {
-      return std::nullopt;
-    }
-
     if (zeros == parent + 1) {
       group_start = position + 1;
-      inserted_index = ones + child_rank;
     }
 
     if (zeros == parent + 2) {
@@ -162,68 +148,43 @@ inline void insert_bit(uint64_t* words,
         return std::nullopt;
       }
 
+      inserted_index = group_start - (parent + 1) + child_rank;
       one_position = group_start + child_rank;
     }
 
     if (one_position != kNotFound && zeros == inserted_index + 1) {
-      zero_position = position + 1;
-      break;
+      detail::insert_bit(forest.words, position + 1, /* ')' == 0 == */ false);
+      detail::insert_bit(forest.words, one_position, /* '(' == 1 == */ true);
+      ++count;
+      return inserted_index;
     }
   }
-
-  if (one_position == kNotFound || zero_position == kNotFound) {
-    return std::nullopt;
-  }
-
-  detail::insert_bit(forest.words, zero_position, /* ')' == 0 == */ false);
-  detail::insert_bit(forest.words, one_position, /* '(' == 1 == */ true);
-  ++count;
-  return inserted_index;
+  return std::nullopt;
 }
 
 /**
  * @brief Insert a leaf by locating LOUDS delimiters with select-zero.
  *
- * Uses the same inputs and result as insert_leaf_scalar. Invalid input returns
- * std::nullopt without changing the forest or count.
+ * Uses the same precondition, checks, and result as insert_leaf_scalar.
+ * A valid padded block has 256 zeros, as required by the select calls.
  */
 [[nodiscard]] inline std::optional<std::size_t> insert_leaf_select0(
     pixie::tree::detail::forest256::LoudsForest256& forest,
     std::size_t& count,
-    std::size_t root_count,
     std::size_t parent,
     std::size_t child_rank) noexcept {
-  if (count == 256) {
-    return std::nullopt;
-  }
-  if (count == 0 || count > 256 || root_count == 0 || root_count > count) {
-    return std::nullopt;
-  }
-  if (parent >= count) {
+  if (count == 256 || parent >= count) {
     return std::nullopt;
   }
 
-  const std::size_t root_end = ::select0_512(forest.words, 0);
-  if (root_end != root_count) {
-    return std::nullopt;
-  }
-
-  const std::size_t previous_end = ::select0_512(forest.words, parent);
+  const std::size_t group_start = ::select0_512(forest.words, parent) + 1;
   const std::size_t parent_end = ::select0_512(forest.words, parent + 1);
-  if (previous_end > 2 * count || parent_end > 2 * count) {
-    return std::nullopt;
-  }
-  const std::size_t group_start = previous_end + 1;
   if (child_rank > parent_end - group_start) {
     return std::nullopt;
   }
 
   const std::size_t inserted_index = group_start - (parent + 1) + child_rank;
   const std::size_t preceding_end = ::select0_512(forest.words, inserted_index);
-  if (preceding_end > 2 * count) {
-    return std::nullopt;
-  }
-
   detail::insert_bit(forest.words, preceding_end + 1, /* ')' == 0 == */ false);
   detail::insert_bit(forest.words, group_start + child_rank, /* '(' == 1 == */ true);
   ++count;

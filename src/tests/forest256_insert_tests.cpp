@@ -123,9 +123,9 @@ TEST(Forest256Insert, MatchesReferenceThroughCapacity) {
 
       const std::size_t expected_index = reference.insert(parent, rank);
       const auto actual_index =
-          insertion::insert_leaf_scalar(encoded, count, roots, parent, rank);
+          insertion::insert_leaf_scalar(encoded, count, parent, rank);
       const auto select0_index = insertion::insert_leaf_select0(
-          avx2_encoded, avx2_count, roots, parent, rank);
+          avx2_encoded, avx2_count, parent, rank);
 
       ASSERT_TRUE(actual_index.has_value());
       EXPECT_EQ(*actual_index, expected_index);
@@ -143,14 +143,13 @@ TEST(Forest256Insert, MatchesReferenceThroughCapacity) {
     }
 
     const auto before = encoded;
-    EXPECT_EQ(insertion::insert_leaf_scalar(encoded, count, roots, 0, 0),
+    EXPECT_EQ(insertion::insert_leaf_scalar(encoded, count, 0, 0),
               std::nullopt);
     EXPECT_EQ(count, 256u);
     EXPECT_TRUE(std::equal(std::begin(encoded.words), std::end(encoded.words),
                            std::begin(before.words)));
-    EXPECT_EQ(
-        insertion::insert_leaf_select0(avx2_encoded, avx2_count, roots, 0, 0),
-        std::nullopt);
+    EXPECT_EQ(insertion::insert_leaf_select0(avx2_encoded, avx2_count, 0, 0),
+              std::nullopt);
     EXPECT_EQ(avx2_count, 256u);
   }
 }
@@ -168,9 +167,9 @@ TEST(Forest256Insert, InsertsAcrossWideSiblingGroup) {
         count % 3 == 0 ? 0 : (count % 3 == 1 ? degree / 2 : degree);
     const std::size_t expected_index = reference.insert(0, rank);
     const auto actual_index =
-        insertion::insert_leaf_scalar(encoded, count, 1, 0, rank);
+        insertion::insert_leaf_scalar(encoded, count, 0, rank);
     const auto select0_index =
-        insertion::insert_leaf_select0(avx2_encoded, avx2_count, 1, 0, rank);
+        insertion::insert_leaf_select0(avx2_encoded, avx2_count, 0, rank);
 
     ASSERT_TRUE(actual_index.has_value());
     EXPECT_EQ(*actual_index, expected_index);
@@ -193,18 +192,10 @@ TEST(Forest256Insert, ReturnsNulloptForInvalidPositionsWithoutMutation) {
   const auto before = encoded;
   std::size_t count = 1;
 
-  EXPECT_EQ(insertion::insert_leaf_scalar(encoded, count, 1, 1, 0),
-            std::nullopt);
-  EXPECT_EQ(insertion::insert_leaf_scalar(encoded, count, 1, 0, 1),
-            std::nullopt);
-  EXPECT_EQ(insertion::insert_leaf_scalar(encoded, count, 2, 0, 0),
-            std::nullopt);
-  EXPECT_EQ(insertion::insert_leaf_select0(encoded, count, 1, 1, 0),
-            std::nullopt);
-  EXPECT_EQ(insertion::insert_leaf_select0(encoded, count, 1, 0, 1),
-            std::nullopt);
-  EXPECT_EQ(insertion::insert_leaf_select0(encoded, count, 2, 0, 0),
-            std::nullopt);
+  EXPECT_EQ(insertion::insert_leaf_scalar(encoded, count, 1, 0), std::nullopt);
+  EXPECT_EQ(insertion::insert_leaf_scalar(encoded, count, 0, 1), std::nullopt);
+  EXPECT_EQ(insertion::insert_leaf_select0(encoded, count, 1, 0), std::nullopt);
+  EXPECT_EQ(insertion::insert_leaf_select0(encoded, count, 0, 1), std::nullopt);
   EXPECT_EQ(count, 1u);
   EXPECT_TRUE(std::equal(std::begin(encoded.words), std::end(encoded.words),
                          std::begin(before.words)));
