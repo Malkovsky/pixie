@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 #include <pixie/tree/experimental/forest256_insert.h>
+#include <pixie/tree/experimental/insert_only_permutation256.h>
 #include <pixie/tree/experimental/mutable_louds_tree256.h>
 
 #include <algorithm>
@@ -38,7 +39,6 @@ TEST(Forest256Insert, Avx2BitInsertionMatchesScalar) {
   }
 }
 
-
 #endif
 
 TEST(Forest256Insert, PixieSelect0MatchesBitScan) {
@@ -57,8 +57,7 @@ TEST(Forest256Insert, PixieSelect0MatchesBitScan) {
   check(words);
   words.fill(~uint64_t{0});
   check(words);
-  words = {0, ~uint64_t{0}, 0, ~uint64_t{0}, 0, ~uint64_t{0}, 0,
-           ~uint64_t{0}};
+  words = {0, ~uint64_t{0}, 0, ~uint64_t{0}, 0, ~uint64_t{0}, 0, ~uint64_t{0}};
   check(words);
   std::mt19937_64 rng(44);
   for (std::size_t sample = 0; sample < 8; ++sample) {
@@ -68,7 +67,6 @@ TEST(Forest256Insert, PixieSelect0MatchesBitScan) {
     check(words);
   }
 }
-
 
 struct ReferenceForest {
   explicit ReferenceForest(std::size_t roots)
@@ -203,110 +201,205 @@ TEST(Forest256Insert, ReturnsNulloptForInvalidPositionsWithoutMutation) {
                          std::begin(before.words)));
 }
 
+using Tree = pixie::tree::experimental::MutableLoudsTree256;
+using NodeId = Tree::NodeId;
+using Permutation = pixie::tree::detail::InsertOnlyPermutation256;
+
+TEST(InsertOnlyPermutation256, PreservesBothDirectionsAcrossSplits) {
+  std::mt19937 rng(42);
+  Permutation order;
+  std::vector<Permutation::Id> expected;
+  for (std::size_t n = 0; n < 256; ++n) {
+    std::size_t position = rng() % (n + 1);
+    if (n % 4 == 0) {
+      position = 0;
+    } else if (n % 4 == 1) {
+      position = n;
+    }
+
+    const Permutation::Id id{static_cast<std::uint8_t>(n)};
+    ASSERT_EQ(order.insert(position), id);
+    expected.insert(expected.begin() + position, id);
+    ASSERT_EQ(order.size(), expected.size());
+    for (std::size_t i = 0; i < expected.size(); ++i) {
+      ASSERT_EQ(order.at(i), expected[i]);
+      ASSERT_EQ(order.position_of(expected[i]), i);
+      if (i > 0) {
+        ASSERT_EQ(order.successor(expected[i - 1]), expected[i]);
+      }
+    }
+  }
+}
+
+TEST(InsertOnlyPermutation256, RepeatedAppendFillsBlockDirectory) {
+  // Each split freezes a half-full left block and grows the rightmost one.
+  Permutation order;
+  for (std::size_t i = 0; i < 256; ++i) {
+    ASSERT_EQ(order.insert(i).value, i);
+  }
+  for (std::size_t i = 0; i < order.size(); ++i) {
+    const auto id = order.at(i);
+    EXPECT_EQ(id.value, i);
+    EXPECT_EQ(order.position_of(id), i);
+  }
+}
+
+TEST(InsertOnlyPermutation256, BuildsIdentityThroughCapacity) {
+  for (std::size_t n = 0; n <= 256; ++n) {
+    Permutation order(n);
+    ASSERT_EQ(order.size(), n);
+    for (std::size_t i = 0; i < n; ++i) {
+      const Permutation::Id id{static_cast<std::uint8_t>(i)};
+      ASSERT_EQ(order.at(i), id);
+      ASSERT_EQ(order.position_of(id), i);
+    }
+    if (n < 256) {
+      const auto inserted = order.insert(n / 2);
+      EXPECT_EQ(order.at(n / 2), inserted);
+      EXPECT_EQ(order.position_of(inserted), n / 2);
+    }
+  }
+}
+
 TEST(Forest256Insert, OwningApiNavigatesAfterRepeatedEdits) {
-  pixie::tree::experimental::MutableLoudsTree256 forest;
-  const auto root = forest.root();
-  EXPECT_EQ(forest.size(), 1u);
-  EXPECT_EQ(forest.parent(root), root);
+  Tree tree;
+  const auto root = tree.root();
+  EXPECT_EQ(tree.size(), 1u);
+  EXPECT_EQ(tree.parent(root), root);
 
-  const auto left = forest.try_insert_leaf(root, 0);
-  ASSERT_TRUE(left.has_value());
-  const auto right = forest.try_insert_leaf(root, 1);
-  ASSERT_EQ(right, 2u);
-  ASSERT_EQ(forest.try_insert_leaf(*right, 0), 3u);
+  const auto left = tree.try_insert_leaf(root, 0).value();
+  const auto right = tree.try_insert_leaf(root, 1).value();
+  const auto middle = tree.try_insert_leaf(root, 1).value();
+  EXPECT_EQ(tree.degree(root), 3u);
+  EXPECT_EQ(tree.child(root, 0), left);
+  EXPECT_EQ(tree.child(root, 1), middle);
+  EXPECT_EQ(tree.child(root, 2), right);
 
-  const auto middle = forest.try_insert_leaf(root, 1);
-  ASSERT_EQ(middle, 2u);
-  EXPECT_EQ(forest.degree(root), 3u);
-  EXPECT_EQ(forest.child(root, 0), *left);
-  EXPECT_EQ(forest.child(root, 1), *middle);
-  const auto current_right = forest.child(root, 2);
-  EXPECT_EQ(current_right, *right + 1);
-  EXPECT_EQ(forest.child(current_right, 0), 4u);
-
-  const auto leaf = forest.try_insert_leaf(*middle, 0);
-  ASSERT_EQ(leaf, 4u);
-  EXPECT_EQ(forest.parent(*leaf), *middle);
-  EXPECT_EQ(forest.child(*middle, 0), *leaf);
-  EXPECT_EQ(forest.parent(5), current_right);
-  EXPECT_EQ(forest.size(), 6u);
-  EXPECT_EQ(forest.parentheses(), "(()(())(()))");
-  EXPECT_EQ(forest.tree_path(*left, 5),
-            (std::vector<std::size_t>{*left, root, current_right, 5}));
-  for (std::size_t i = 0; i < forest.size(); ++i) {
-    EXPECT_EQ(forest.number(forest.find_by_number(i)), i);
+  // The saved right ID has already changed BFS position. Its child will
+  // shift again when we insert under the middle sibling.
+  const auto right_leaf = tree.try_insert_leaf(right, 0).value();
+  const auto leaf = tree.try_insert_leaf(middle, 0).value();
+  EXPECT_EQ(tree.parent(leaf), middle);
+  EXPECT_EQ(tree.child(middle, 0), leaf);
+  EXPECT_EQ(tree.parent(right_leaf), right);
+  EXPECT_EQ(tree.size(), 6u);
+  EXPECT_EQ(tree.parentheses(), "(()(())(()))");
+  EXPECT_EQ(tree.tree_path(left, right_leaf),
+            (std::vector<NodeId>{left, root, right, right_leaf}));
+  for (std::size_t i = 0; i < tree.size(); ++i) {
+    EXPECT_EQ(tree.number(tree.find_by_number(i)), i);
   }
 
-  auto view = forest.navigate(root);
+  auto view = tree.navigate(root);
   const auto root_view = view;
-  std::vector<std::size_t> children;
-  view.for_each_child([&](std::size_t child) {
+  std::vector<NodeId> children;
+  view.for_each_child([&](NodeId child) {
     children.push_back(child);
     view.reset(child);
   });
-  EXPECT_EQ(children,
-            (std::vector<std::size_t>{*left, *middle, current_right}));
+  EXPECT_EQ(children, (std::vector<NodeId>{left, middle, right}));
   EXPECT_TRUE(root_view.is_root());
-  EXPECT_EQ(view.number(), current_right);
+  EXPECT_EQ(view.node(), right);
+  EXPECT_EQ(view.number(), 2u);
   EXPECT_TRUE(view.is_last_child());
-  EXPECT_EQ(view.first_child(), 5u);
-  view.reset(*left);
+  EXPECT_EQ(view.first_child(), right_leaf);
+  view.reset(left);
   EXPECT_TRUE(view.is_leaf());
   EXPECT_THROW((void)view.first_child(), std::out_of_range);
   EXPECT_FALSE(view.is_last_child());
-  EXPECT_EQ(view.next_sibling(), *middle);
+  EXPECT_EQ(view.next_sibling(), middle);
 
-  auto path = pixie::tree::experimental::MutableLoudsTree256::PathView(forest);
+  Tree::PathView path(tree);
   path.move_to_first_child();
   path.move_to_next_sibling();
   path.move_to_first_child();
-  EXPECT_EQ(path.node(), *leaf);
+  EXPECT_EQ(path.node(), leaf);
   path.move_to_parent();
-  EXPECT_EQ(path.node(), *middle);
+  EXPECT_EQ(path.node(), middle);
+}
+
+TEST(Forest256Insert, StableIdsMatchReferenceThroughCapacity) {
+  Tree tree;
+  ReferenceForest reference(1);
+  std::mt19937 rng(43);
+  while (tree.size() < 256) {
+    const auto order = reference.bfs_order();
+    const auto position = rng() % order.size();
+    const auto parent = tree.find_by_number(order[position]);
+    const auto rank = rng() % (reference.children[order[position]].size() + 1);
+    const auto expected_id = tree.size();
+
+    reference.insert(position, rank);
+    const auto leaf = tree.try_insert_leaf(parent, rank);
+    ASSERT_TRUE(leaf.has_value());
+    ASSERT_EQ(tree.number(*leaf), expected_id);
+    ASSERT_EQ(tree.size(), reference.children.size());
+
+    for (std::size_t i = 0; i < tree.size(); ++i) {
+      const auto node = tree.find_by_number(i);
+      const auto view = tree.navigate(node);
+      const auto& children = reference.children[i];
+      ASSERT_EQ(view.degree(), children.size());
+      for (std::size_t j = 0; j < children.size(); ++j) {
+        const auto child = view.child(j);
+        ASSERT_EQ(tree.number(child), children[j]);
+        ASSERT_EQ(tree.parent(child), node);
+      }
+    }
+  }
 }
 
 TEST(Forest256Insert, OwningApiChecksPositionsAndCapacity) {
-  pixie::tree::experimental::MutableLoudsTree256 forest;
-  const auto root = forest.root();
-  EXPECT_EQ(forest.try_insert_leaf(1, 0), std::nullopt);
-  EXPECT_EQ(forest.try_insert_leaf(root, 1), std::nullopt);
-  EXPECT_EQ(forest.size(), 1u);
-  EXPECT_THROW((void)forest.degree(1), std::out_of_range);
-  EXPECT_THROW((void)forest.child(root, 0), std::out_of_range);
-  EXPECT_THROW((void)forest.parent(1), std::out_of_range);
+  Tree tree;
+  const auto root = tree.root();
+  const auto invalid = NodeId{1};
+  EXPECT_EQ(tree.try_insert_leaf(invalid, 0), std::nullopt);
+  EXPECT_EQ(tree.try_insert_leaf(root, 1), std::nullopt);
+  EXPECT_EQ(tree.size(), 1u);
+  EXPECT_THROW((void)tree.degree(invalid), std::out_of_range);
+  EXPECT_THROW((void)tree.child(root, 0), std::out_of_range);
+  EXPECT_THROW((void)tree.parent(invalid), std::out_of_range);
 
-  for (std::size_t index = 1; index < 256; ++index) {
-    ASSERT_EQ(forest.try_insert_leaf(root, index - 1), index);
+  // Insert at the front so ID 255 has a successor and the tail has ID 1.
+  for (std::size_t i = 1; i < 256; ++i) {
+    ASSERT_EQ(tree.try_insert_leaf(root, 0),
+              NodeId{static_cast<std::uint8_t>(i)});
   }
-  ASSERT_EQ(forest.size(), 256u);
-  EXPECT_EQ(forest.try_insert_leaf(root, 0), std::nullopt);
-  EXPECT_EQ(forest.size(), 256u);
-  EXPECT_EQ(forest.degree(root), 255u);
-  EXPECT_EQ(forest.child(root, 0), 1u);
-  EXPECT_EQ(forest.child(root, 254), 255u);
-  EXPECT_EQ(forest.parent(255), root);
-  EXPECT_EQ(forest.degree(255), 0u);
-  EXPECT_TRUE(forest.is_last_child(255));
-  EXPECT_THROW((void)forest.next_sibling(255), std::out_of_range);
-  EXPECT_THROW((void)forest.child(root, 255), std::out_of_range);
-  EXPECT_THROW((void)forest.parent(256), std::out_of_range);
+  ASSERT_EQ(tree.size(), 256u);
+  const auto view = tree.navigate(root);
+  EXPECT_EQ(tree.try_insert_leaf(root, 0), std::nullopt);
+  EXPECT_EQ(tree.size(), 256u);
+  EXPECT_EQ(tree.degree(root), 255u);
+  EXPECT_EQ(view.first_child(), NodeId{255});
+  EXPECT_EQ(tree.parent(NodeId{255}), root);
+  EXPECT_EQ(tree.degree(NodeId{255}), 0u);
+  EXPECT_TRUE(tree.is_last_child(NodeId{1}));
+  EXPECT_THROW((void)tree.next_sibling(NodeId{1}), std::out_of_range);
+  EXPECT_THROW((void)tree.child(root, 255), std::out_of_range);
+  EXPECT_THROW((void)tree.find_by_number(256), std::out_of_range);
+
+  std::size_t expected = 255;
+  tree.for_each_child(
+      root, [&](NodeId child) { EXPECT_EQ(tree.number(child), expected--); });
+  EXPECT_EQ(expected, 0u);
 }
 
 TEST(Forest256Insert, BuildsAndEditsTreeFromBfsDegrees) {
-  using Tree = pixie::tree::experimental::MutableLoudsTree256;
   const std::array<std::uint16_t, 4> degrees{2, 1, 0, 0};
   auto tree = Tree::from_bfs_degrees(degrees);
   EXPECT_EQ(tree.size(), degrees.size());
   EXPECT_EQ(tree.parentheses(), "((())())");
 
+  const auto right = tree.child(tree.root(), 1);
+  EXPECT_EQ(right, NodeId{2});
   const auto leaf = tree.try_insert_leaf(tree.root(), 1);
-  ASSERT_EQ(leaf, 2u);
+  ASSERT_EQ(leaf, NodeId{4});
   EXPECT_EQ(tree.child(tree.root(), 1), *leaf);
+  EXPECT_EQ(tree.next_sibling(*leaf), right);
   EXPECT_EQ(tree.parentheses(), "((())()())");
 }
 
 TEST(Forest256Insert, RejectsInvalidBfsDegrees) {
-  using Tree = pixie::tree::experimental::MutableLoudsTree256;
   const std::array<std::uint16_t, 257> oversized{};
   const std::array<std::uint16_t, 3> disconnected{0, 2, 0};
   const std::array<std::uint16_t, 2> too_many_children{2, 0};
