@@ -133,7 +133,10 @@ class InsertOnlyPermutation256 {
 
  private:
   static constexpr std::size_t kCapacity = 256;
-  static constexpr std::size_t kBlockSize = 16; // TODO: add here simple note for humans why 16
+
+  // A lookup scans O(256 / B) blocks and follows O(B) links.
+  // Fix B at sqrt(256) to balance both costs at capacity.
+  static constexpr std::size_t kBlockSize = 16;
   static constexpr std::size_t kHalfBlock = kBlockSize / 2;
 
   // A split leaves at least one block with kHalfBlock + 1 entries.
@@ -185,11 +188,14 @@ class InsertOnlyPermutation256 {
   }
 
  private:
-  std::array<Id, kCapacity> next_{}; // QUESTION: what sizoef of this? is it what we expect? maybe add static assert on that?
+  std::array<Id, kCapacity> next_{};
   std::bitset<kCapacity> block_ends_;
   std::uint16_t size_;
   std::uint8_t block_count_;
-  std::array<Block, kMaxBlocks> blocks_{}; // QUESTION: same here about sizeof. And maybe we should use packed? What do you think?
+  std::array<Block, kMaxBlocks> blocks_{};
+
+  static_assert(sizeof(next_) == kCapacity);
+  static_assert(sizeof(blocks_) == 3 * kMaxBlocks);
 };
 
 }  // namespace pixie::tree::detail

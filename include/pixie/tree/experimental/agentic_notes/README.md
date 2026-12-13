@@ -23,6 +23,9 @@ The finalized API is described in [the tree usage guide](../../README.md).
 
 ## Read first
 
+- [MutableLoudsTree256 and stable node IDs](mutable-louds-tree256.md)
+  covers the later insertion-only experiment, its successor array and block
+  size trade-offs.
 - [Earlier traversal-kernel design](traversal-kernels-history.md): historical
   description retained for context, superseded by the current code map below.
 - [Navigation and caching](navigation-and-caching.md): local query reuse,

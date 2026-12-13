@@ -28,7 +28,9 @@ namespace detail {
  */
 class MutableLoudsTree256NodeView {
   friend class experimental::MutableLoudsTree256;
-  using Node = InsertOnlyPermutation256::Id; // struct(uint8_t) QUESTION: i wanna keep a comment like this, is it appropriate?
+
+  // A distinct one-byte ID keeps stable handles separate from BFS indices.
+  using Node = InsertOnlyPermutation256::Id;
 
  public:
   /** @brief Return the stable ID of the current node. */

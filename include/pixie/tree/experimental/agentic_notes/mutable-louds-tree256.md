@@ -1,24 +1,22 @@
-# Mutable LOUDS trees and stable node IDs
+# MutableLoudsTree256 and stable node IDs
 
-This guidance covers [MutableLoudsTree256](mutable_louds_tree256.h),
-[InsertOnlyPermutation256](insert_only_permutation256.h) and the
-[leaf insertion kernels](forest256_insert.h). Follow the repository's C++
-style and Doxygen conventions. The current research milestone is a usable
-single rooted ordered tree with up to 256 nodes. Prioritize correctness,
-editing and navigation. Performance measurements belong to a later stage.
+[MutableLoudsTree256](../mutable_louds_tree256.h) owns one ordered LOUDS tree
+with up to 256 nodes. It combines the [leaf insertion kernels](../forest256_insert.h)
+with [InsertOnlyPermutation256](../insert_only_permutation256.h) so callers can
+retain node IDs across edits. This note describes the insertion-only experiment,
+its storage costs and possible extensions.
 
 ## Why identity needs its own index
 
-The mentor suggested starting with small LOUDS forests and SIMD operations,
-then investigating a B-tree-like hierarchy. A user may attach data to a node,
-save it, edit elsewhere and come back to it. A leaf inserted at BFS position
+A caller may attach data to a node and save its ID for use after edits
+elsewhere in the tree. A leaf inserted at BFS position
 `t` shifts each old position `i` to `i + (i >= t)`. All old nodes keep their
 relative order. This reduces the identity problem to inserting one fresh
 element into an ordered sequence.
 
-The tree owns the permutation directly. The public handle is a one-byte
-`MutableLoudsTree256::NodeId` (also `Tree::Node`). Keep BFS positions internal.
-The [TreeBase contract](../../tree.h) allows implementation-specific numbering.
+The public handle is a one-byte `MutableLoudsTree256::NodeId`. Only the
+implementation works with BFS positions.
+The [TreeBase contract](../../../tree.h) allows implementation-specific numbering.
 
 - IDs are local to one tree. Root ID is zero. `from_bfs_degrees` assigns the
   initial IDs in BFS order. Each successful insertion issues the old size.
@@ -34,7 +32,7 @@ The [TreeBase contract](../../tree.h) allows implementation-specific numbering.
 
 ## Topology and editing
 
-The [Forest256 primitives](../detail/forest256_simd.h) support several roots.
+The [Forest256 primitives](../../detail/forest256_simd.h) support several roots.
 This owner uses one. The padded 64-byte LOUDS block encodes the root group
 and one unary degree record per node in BFS order. The 512-byte
 `LevelCsr256` is temporary decoded navigation data. It stores parents and
@@ -45,7 +43,7 @@ purpose.
    the inverse permutation. Child ranks are zero-based. Rank equal to the
    degree appends a child.
 2. Pass the current size by local copy to `insert_leaf_select0`. It locates
-   delimiters using [select0_512](../../bits.h). It adds a one to the
+   delimiters using [select0_512](../../../bits.h). It adds a one to the
    parent's record and a zero for the new leaf's empty record, inserting
    the higher bit first so the lower position stays valid. The scalar scan
    provides a second way to locate the same positions.
@@ -141,6 +139,8 @@ A packed growing representation needs `n ceil(log₂ n)` bits for successors,
 `n` bits for marks and `O(m log n)` bits for metadata. At `B = Θ(√n)` the
 metadata is `O(√n log n)` bits. In this fixed implementation, budget 256
 bytes for links, 32 for marks, 93 for the directory and 3 for the counters.
+Each of the 31 directory records contains two one-byte IDs and a one-byte
+length. Compile-time checks enforce both array sizes without packing attributes.
 On x86-64 with GCC 13, the permutation occupies 384 bytes and the 64-byte
 aligned tree occupies 448 bytes including LOUDS. Putting the two-byte count
 before the directory matters here. An extra byte of padding can push the
@@ -151,16 +151,18 @@ still fits in 256 nodes. Repacking on width changes needs its own cost model.
 
 ## Verification and future work
 
-Use [forest256_insert_tests.cpp](../../../../src/tests/forest256_insert_tests.cpp)
+Use [forest256_insert_tests.cpp](../../../../../src/tests/forest256_insert_tests.cpp)
 in `tree_tests`. Compare both permutation directions against a vector after
 each insertion. Compare stable IDs and ordered children against
 `ReferenceForest`, whose vector indices are creation IDs. Exercise saved
 parents after shifts, boundary splits, ID 255 with a successor, failed edits,
 view reset during enumeration and paths across sibling groups.
 
-The mentor's larger design puts bounded forests at the leaves of a hierarchy,
-with local routing metadata in internal nodes. How to split a forest and
-preserve cross-forest links remains open. Concatenating local BFS orders
+The mentor suggested starting with local operations and SIMD on small LOUDS
+forests, then exploring a B-tree-like hierarchy. Its leaves would hold bounded
+forests and its internal nodes would store local routing information.
+How to split a forest and preserve cross-forest links remains open.
+Concatenating local BFS orders
 does not in general produce global BFS order. Decide which order the global
 ID index tracks before applying a local insertion position to it. Deletion
 also needs an explicit policy for stale IDs, reuse and dense numbering.
