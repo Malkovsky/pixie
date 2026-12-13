@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 150">
+  <g fill="#143642" font-family="Georgia, serif" font-size="21">
+    <text x="8" y="23">Распакованный объект</text>
+    <text x="8" y="101">Сжатый объект</text>
+  </g>
+  <path d="M499 61 282 111 M559 61 307 111" fill="none" stroke="#bc6c25" stroke-width="2" stroke-dasharray="5 5"/>
+  <g fill="#ebf7fa" stroke="#1d6f8c" stroke-width="2">
+    <rect x="8" y="33" width="744" height="28" rx="4"/>
+    <rect x="8" y="111" width="416" height="28" rx="4"/>
+  </g>
+  <g fill="#f5cb92" stroke="#bc6c25" stroke-width="2">
+    <rect x="499" y="33" width="60" height="28"/>
+    <rect x="282" y="111" width="25" height="28"/>
+  </g>
+</svg>

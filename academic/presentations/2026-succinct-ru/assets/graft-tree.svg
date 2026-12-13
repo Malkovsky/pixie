@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 540 194" font-family="Georgia, serif" font-size="17" text-anchor="middle" fill="#143642">
+  <defs>
+    <g id="original">
+      <path d="M0 0 -26 48v48 M0 0 26 48" fill="none" stroke="#1d6f8c" stroke-width="2"/>
+      <g fill="#ebf7fa" stroke="#1d6f8c"><circle r="15"/><circle cx="-26" cy="48" r="15"/><circle cx="26" cy="48" r="15"/><circle cx="-26" cy="96" r="15"/></g>
+      <text y="6">A</text><text x="-26" y="54">B</text><text x="26" y="54">C</text><text x="-26" y="102">D</text>
+    </g>
+    <g id="graft">
+      <path d="M-24 48 0 0 24 48" fill="none" stroke="#ad5011" stroke-width="2"/>
+      <g fill="#ffe3bd" stroke="#ad5011"><circle r="15"/><circle cx="-24" cy="48" r="15"/><circle cx="24" cy="48" r="15"/></g>
+      <text y="6">X</text><text x="-24" y="54">Y</text><text x="24" y="54">Z</text>
+    </g>
+  </defs>
+  <use href="#original" x="57" y="27"/><text x="121" y="63">+</text><use href="#graft" x="180" y="27"/>
+  <path d="M235 57h42m-10-7 10 7-10 7" fill="none" stroke="#1d6f8c" stroke-width="2"/>
+  <path d="M370 75 419 123" fill="none" stroke="#ad5011" stroke-width="2"/>
+  <use href="#original" x="344" y="27"/><use href="#graft" x="419" y="123"/>
+</svg>
