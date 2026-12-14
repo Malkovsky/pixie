@@ -203,13 +203,21 @@ TEST(Forest256Insert, ReturnsNulloptForInvalidPositionsWithoutMutation) {
 
 using Tree = pixie::tree::experimental::MutableLoudsTree256;
 using NodeId = Tree::NodeId;
-using Permutation = pixie::tree::detail::InsertOnlyPermutation256;
+using Permutation = pixie::tree::detail::InsertOnlyPermutation256<>;
 
-TEST(InsertOnlyPermutation256, PreservesBothDirectionsAcrossSplits) {
+template <std::size_t BlockSize>
+void check_insertions(std::size_t initial_size) {
+  using Order = pixie::tree::detail::InsertOnlyPermutation256<BlockSize>;
+  using Id = typename Order::Id;
+
   std::mt19937 rng(42);
-  Permutation order;
-  std::vector<Permutation::Id> expected;
-  for (std::size_t n = 0; n < 256; ++n) {
+  Order order(initial_size);
+  std::vector<Id> expected;
+  for (std::size_t i = 0; i < initial_size; ++i) {
+    expected.push_back(Id{static_cast<std::uint8_t>(i)});
+  }
+
+  for (std::size_t n = initial_size; n < 256; ++n) {
     std::size_t position = rng() % (n + 1);
     if (n % 4 == 0) {
       position = 0;
@@ -217,7 +225,7 @@ TEST(InsertOnlyPermutation256, PreservesBothDirectionsAcrossSplits) {
       position = n;
     }
 
-    const Permutation::Id id{static_cast<std::uint8_t>(n)};
+    const Id id{static_cast<std::uint8_t>(n)};
     ASSERT_EQ(order.insert(position), id);
     expected.insert(expected.begin() + position, id);
     ASSERT_EQ(order.size(), expected.size());
@@ -229,6 +237,14 @@ TEST(InsertOnlyPermutation256, PreservesBothDirectionsAcrossSplits) {
       }
     }
   }
+}
+
+TEST(InsertOnlyPermutation256, PreservesBothDirectionsAcrossSplits) {
+  check_insertions<16>(0);
+  check_insertions<32>(33);
+  check_insertions<3>(4);
+  check_insertions<2>(0);
+  check_insertions<254>(254);
 }
 
 TEST(InsertOnlyPermutation256, RepeatedAppendFillsBlockDirectory) {

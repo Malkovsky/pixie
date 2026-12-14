@@ -30,7 +30,7 @@ class MutableLoudsTree256NodeView {
   friend class experimental::MutableLoudsTree256;
 
   // A distinct one-byte ID keeps stable handles separate from BFS indices.
-  using Node = InsertOnlyPermutation256::Id;
+  using Node = InsertOnlyPermutation256<>::Id;
 
  public:
   /** @brief Return the stable ID of the current node. */
@@ -107,7 +107,7 @@ class MutableLoudsTree256NodeView {
         parent_(index == 0 ? 0 : decoded.parent_of(index)),
         last_child_(index == 0 || decoded.is_last_child(index)) {}
 
-  const InsertOnlyPermutation256& order() const noexcept;
+  const InsertOnlyPermutation256<>& order() const noexcept;
 
   const experimental::MutableLoudsTree256* tree_;
   Node node_;
@@ -122,7 +122,7 @@ class MutableLoudsTree256NodeView {
 /** @brief Describe the node handle and navigation view of the bounded tree. */
 template <>
 struct TreeTraits<experimental::MutableLoudsTree256> {
-  using Node = detail::InsertOnlyPermutation256::Id;
+  using Node = detail::InsertOnlyPermutation256<>::Id;
   using NodeView = detail::MutableLoudsTree256NodeView;
 };
 
@@ -251,12 +251,12 @@ class MutableLoudsTree256 : public TreeBase<MutableLoudsTree256> {
   }
 
   detail::forest256::LoudsForest256 forest_;
-  detail::InsertOnlyPermutation256 order_;
+  detail::InsertOnlyPermutation256<> order_;
 };
 
 }  // namespace experimental
 
-inline const detail::InsertOnlyPermutation256&
+inline const detail::InsertOnlyPermutation256<>&
 detail::MutableLoudsTree256NodeView::order() const noexcept {
   return tree_->order_;
 }

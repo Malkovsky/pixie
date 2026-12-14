@@ -121,9 +121,9 @@ a node with `d` children, enumeration adds `O(B + m + d)` work to decoding.
 A tree edit adds the inverse lookup and permutation insertion to the LOUDS
 kernel cost. These bounds describe the index work separately from topology.
 
-- **Current choice.** Balance the two terms in `B + N/B` at `B = √N = 16`.
-  Fix this for the lifetime of the owner. This gives a worst-case bound
-  in terms of capacity and avoids rebuilding as a small tree grows. Actual
+- **Default.** Balance the two terms in `B + N/B` at `B = √N = 16`.
+  The permutation accepts a compile-time block size from 2 through 254.
+  The tree uses the default. The size stays fixed as the tree grows. Actual
   constants depend on sequential scans and dependent link loads.
 - **Adaptive alternative.** To track `B = Θ(√n)` for a growing array, double
   `B` when `n > B²`. Rebuild the directory and bitmap in one chain walk.
@@ -137,7 +137,7 @@ kernel cost. These bounds describe the index work separately from topology.
 
 A packed growing representation needs `n ceil(log₂ n)` bits for successors,
 `n` bits for marks and `O(m log n)` bits for metadata. At `B = Θ(√n)` the
-metadata is `O(√n log n)` bits. In this fixed implementation, budget 256
+metadata is `O(√n log n)` bits. With the default block size, budget 256
 bytes for links, 32 for marks, 93 for the directory and 3 for the counters.
 Each of the 31 directory records contains two one-byte IDs and a one-byte
 length. Compile-time checks enforce both array sizes without packing attributes.

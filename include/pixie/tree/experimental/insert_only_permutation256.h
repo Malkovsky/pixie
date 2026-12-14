@@ -14,7 +14,10 @@ namespace pixie::tree::detail {
  * @details IDs stay fixed as their positions change. Successor links encode
  * the order. A directory of consecutive blocks bounds each local walk.
  * All storage is inline, including space for every possible split.
+ * @tparam BlockSize Maximum block length in [2, 254]. The default balances
+ * directory scans and local link walks at the 256-ID capacity.
  */
+template <std::size_t BlockSize = 16>
 class InsertOnlyPermutation256 {
  public:
   /** @brief Stable identifier assigned in insertion order. */
@@ -37,7 +40,7 @@ class InsertOnlyPermutation256 {
 
     // Distribute the initial IDs evenly so the last block is also half full
     // whenever there is more than one block.
-    block_count_ = (count + kBlockSize - 1) / kBlockSize;
+    block_count_ = (count + BlockSize - 1) / BlockSize;
     std::size_t first = 0;
     for (std::size_t i = 0; i < block_count_; ++i) {
       const auto end = (i + 1) * count / block_count_;
@@ -125,7 +128,7 @@ class InsertOnlyPermutation256 {
 
     ++size_;
     ++block.size;
-    if (block.size > kBlockSize) {
+    if (block.size > BlockSize) {
       split(index);
     }
     return id;
@@ -134,13 +137,13 @@ class InsertOnlyPermutation256 {
  private:
   static constexpr std::size_t kCapacity = 256;
 
-  // A lookup scans O(256 / B) blocks and follows O(B) links.
-  // Fix B at sqrt(256) to balance both costs at capacity.
-  static constexpr std::size_t kBlockSize = 16;
-  static constexpr std::size_t kHalfBlock = kBlockSize / 2;
+  // The byte-sized length must also hold BlockSize + 1 during a split.
+  static_assert(BlockSize >= 2 && BlockSize <= 254);
+  static constexpr std::size_t kHalfBlock = BlockSize / 2;
 
-  // A split leaves at least one block with kHalfBlock + 1 entries.
-  // All others have at least kHalfBlock, so 32 blocks would need 257 IDs.
+  // Each block has at least kHalfBlock IDs when there are multiple blocks.
+  // After a split, at least one block has an extra ID. Reserve room for
+  // that ID when bounding the number of blocks.
   static constexpr std::size_t kMaxBlocks = (kCapacity - 1) / kHalfBlock;
 
   struct Block {
@@ -180,7 +183,7 @@ class InsertOnlyPermutation256 {
     auto end = blocks_.begin() + block_count_;
     std::move_backward(right, end, end + 1);
 
-    *right = {next_[middle.value], left.last, kHalfBlock + 1};
+    *right = {next_[middle.value], left.last, BlockSize + 1 - kHalfBlock};
     left.last = middle;
     left.size = kHalfBlock;
     block_ends_[middle.value] = true;

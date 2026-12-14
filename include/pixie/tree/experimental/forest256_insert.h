@@ -186,7 +186,8 @@ inline void insert_bit(uint64_t* words,
   const std::size_t inserted_index = group_start - (parent + 1) + child_rank;
   const std::size_t preceding_end = ::select0_512(forest.words, inserted_index);
   detail::insert_bit(forest.words, preceding_end + 1, /* ')' == 0 == */ false);
-  detail::insert_bit(forest.words, group_start + child_rank, /* '(' == 1 == */ true);
+  detail::insert_bit(forest.words, group_start + child_rank,
+                     /* '(' == 1 == */ true);
   ++count;
   return inserted_index;
 }
