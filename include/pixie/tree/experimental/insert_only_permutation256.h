@@ -11,16 +11,24 @@ namespace pixie::tree::detail {
 
 /**
  * @brief A permutation of [0, size()) supporting insertion of the next ID.
- * @details IDs stay fixed as their positions change. Successor links encode
- * the order. A directory of consecutive blocks bounds each local walk.
- * All storage is inline, including space for every possible split.
+ * @details A position is the current zero-based rank in the permutation.
+ * An ID is the stable value at that position. The permutation maps positions
+ * to IDs via at(), and its inverse maps IDs to positions via position_of().
+ *
+ * Successor links encode the order. A directory of consecutive blocks
+ * bounds each local walk. All storage is inline, including space for splits.
+ *
+ * @par Current use
+ * MutableLoudsTree256 uses positions as internal BFS indices and IDs as
+ * stable node handles exposed to callers.
+ *
  * @tparam BlockSize Maximum block length in [2, 254]. The default balances
  * directory scans and local link walks at the 256-ID capacity.
  */
 template <std::size_t BlockSize = 16>
 class InsertOnlyPermutation256 {
  public:
-  /** @brief Stable identifier assigned in insertion order. */
+  /** @brief Stable ID assigned at construction or insertion. */
   struct Id {
     std::uint8_t value;
 
@@ -44,10 +52,12 @@ class InsertOnlyPermutation256 {
     std::size_t first = 0;
     for (std::size_t i = 0; i < block_count_; ++i) {
       const auto end = (i + 1) * count / block_count_;
-      const Id last{static_cast<std::uint8_t>(end - 1)};
-      blocks_[i] = {Id{static_cast<std::uint8_t>(first)}, last,
-                    static_cast<std::uint8_t>(end - first)};
-      block_ends_[last.value] = true;
+
+      const Id last_id{static_cast<std::uint8_t>(end - 1)};
+      const Id first_id{static_cast<std::uint8_t>(first)};
+
+      blocks_[i] = {first_id, last_id, /*size=*/static_cast<std::uint8_t>(end - first)};
+      block_ends_[last_id.value] = true;
       first = end;
     }
   }
