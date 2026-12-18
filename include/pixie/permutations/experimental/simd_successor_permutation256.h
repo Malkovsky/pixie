@@ -182,6 +182,21 @@ class SimdSuccessorPermutation256
     return Id{next_[id.value]};
   }
 
+  template <class Visitor>
+  void for_each_impl(std::size_t first,
+                     std::size_t last,
+                     Visitor&& visitor) const {
+    if (first == last) {
+      return;
+    }
+    auto id = at_impl(first);
+    visitor(Id{id});
+    for (std::size_t position = first + 1; position < last; ++position) {
+      id = successor_impl(id);
+      visitor(Id{id});
+    }
+  }
+
   Id insert_impl(std::size_t position) noexcept {
     assert(position <= size_ && size_ < kCapacity);
     const auto id = static_cast<std::uint8_t>(size_);

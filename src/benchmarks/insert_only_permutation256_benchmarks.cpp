@@ -18,7 +18,6 @@ using pixie::experimental::SimdSuccessorPermutation256;
 using pixie::experimental::SuccessorPermutation256;
 
 enum class Query { at, inverse, successor };
-enum class Enumeration { successor, positions };
 enum class History { identity, random_insertions };
 enum class InsertPosition { front, middle, back, random };
 
@@ -87,7 +86,7 @@ void permutation_query(benchmark::State& state) {
   report_storage(state, order);
 }
 
-template <class Order, Enumeration Mode>
+template <class Order>
 void permutation_enumerate(benchmark::State& state) {
   auto order = make_order<Order>(state);
   const auto length = static_cast<std::size_t>(state.range(2));
@@ -104,16 +103,7 @@ void permutation_enumerate(benchmark::State& state) {
   benchmark::DoNotOptimize(order);
   while (state.KeepRunningBatch(starts.size() * length)) {
     for (auto first : starts) {
-      const auto last = first + length;
-
-      if constexpr (Mode == Enumeration::successor) {
-        order.for_each(first, last, visit);
-      }
-      if constexpr (Mode == Enumeration::positions) {
-        for (auto position = first; position < last; ++position) {
-          visit(order.at(position));
-        }
-      }
+      order.for_each(first, first + length, visit);
     }
     benchmark::ClobberMemory();
   }
@@ -240,13 +230,8 @@ void register_order(const std::string& name) {
                                permutation_query<Order, Query::successor>)
       ->Apply(query_cases);
 
-  benchmark::RegisterBenchmark(
-      ("Permutation256Enumerate/" + name + "/successor").c_str(),
-      permutation_enumerate<Order, Enumeration::successor>)
-      ->Apply(enumeration_cases);
-  benchmark::RegisterBenchmark(
-      ("Permutation256Enumerate/" + name + "/positions").c_str(),
-      permutation_enumerate<Order, Enumeration::positions>)
+  benchmark::RegisterBenchmark(("Permutation256Enumerate/" + name).c_str(),
+                               permutation_enumerate<Order>)
       ->Apply(enumeration_cases);
 
   benchmark::RegisterBenchmark(("Permutation256Insert/" + name).c_str(),

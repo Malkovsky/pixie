@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <type_traits>
+#include <utility>
 
 namespace pixie::experimental {
 
@@ -11,9 +12,10 @@ namespace pixie::experimental {
  * the stable value at that position. Existing IDs and their relative order
  * survive insertions. Implementations support identity construction from a
  * count and expose size_impl(), at_impl(), position_of_impl(),
- * successor_impl(), and insert_impl() with the facade's semantics below.
- * Private extension points grant friendship to this base. The primitive
- * operations require valid inputs and are noexcept. The concrete type defines
+ * successor_impl(), for_each_impl(), and insert_impl() with the facade's
+ * semantics below.
+ * Private extension points grant friendship to this base. Query and insertion
+ * primitives require valid inputs and are noexcept. The concrete type defines
  * capacity.
  * @tparam Impl Concrete implementation.
  * @tparam Index Unsigned integer type for IDs, independent of the count type.
@@ -59,25 +61,16 @@ class InsertOnlyPermutationBase {
   Id successor(Id id) const noexcept { return impl().successor_impl(id); }
 
   /**
-   * @brief Visit the IDs in the zero-based half-open range [first, last).
-   * @details Resolve the first position once via at(), then advance using
-   * successor(). An empty range invokes no callbacks. Each ID is passed by
-   * value in permutation order. Exceptions from the visitor propagate.
+   * @brief Visit the IDs in the zero-based half-open range [first, last) via
+   * for_each_impl().
+   * @details An empty range invokes no callbacks. Each ID is passed by value
+   * in permutation order. Exceptions from the visitor propagate.
    * @pre first <= last <= size(); behavior is undefined outside that range.
    * The visitor must keep the permutation alive and unchanged during traversal.
    */
   template <class Visitor>
   void for_each(std::size_t first, std::size_t last, Visitor&& visitor) const {
-    if (first == last) {
-      return;
-    }
-
-    auto id = at(first);
-    visitor(Id{id});
-    for (std::size_t position = first + 1; position < last; ++position) {
-      id = successor(id);
-      visitor(Id{id});
-    }
+    impl().for_each_impl(first, last, std::forward<Visitor>(visitor));
   }
 
   /**
