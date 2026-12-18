@@ -64,7 +64,6 @@ void permutation_query(benchmark::State& state) {
   benchmark::DoNotOptimize(order);
   while (state.KeepRunningBatch(queries.size())) {
     for (auto query : queries) {
-
       if constexpr (Operation == Query::at) {
         auto result = order.at(query);
         benchmark::DoNotOptimize(result);
@@ -79,7 +78,6 @@ void permutation_query(benchmark::State& state) {
         auto result = order.successor(id);
         benchmark::DoNotOptimize(result);
       }
-
     }
     benchmark::ClobberMemory();
   }
@@ -102,8 +100,8 @@ void permutation_insert(benchmark::State& state) {
                   [&] { return distribution(rng); });
   } else {
     // Enum values 0, 1, and 2 map to the front, middle, and end positions.
-    positions.fill(initial.size() *
-                   static_cast<std::size_t>(insert_position) / 2);
+    positions.fill(initial.size() * static_cast<std::size_t>(insert_position) /
+                   2);
   }
 
   benchmark::DoNotOptimize(batch.data());
