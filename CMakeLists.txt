@@ -447,6 +447,9 @@ if (PIXIE_TESTS)
         target_compile_definitions(${family}_tests PRIVATE PIXIE_SEQUENCE_TREE_TESTING)
     endforeach ()
 
+    target_sources(permutation_tests PRIVATE
+            src/tests/insert_only_permutation256_tests.cpp)
+
     add_executable(sorted_sequence_tests src/tests/sorted_sequence_tests.cpp)
     target_link_libraries(sorted_sequence_tests PRIVATE pixie::pixie gtest_main)
     target_compile_definitions(sorted_sequence_tests PRIVATE PIXIE_SEQUENCE_TREE_TESTING)

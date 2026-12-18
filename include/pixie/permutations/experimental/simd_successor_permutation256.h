@@ -1,6 +1,7 @@
 #pragma once
 
 #include <pixie/bits.h>
+#include <pixie/permutations/experimental/insert_only_permutation.h>
 
 #if defined(__AVX512BW__) || defined(__AVX2__)
 #include <immintrin.h>
@@ -15,7 +16,9 @@
 #include <cstdint>
 #include <cstdlib>
 
-namespace pixie::tree::detail {
+namespace pixie::experimental {
+
+namespace detail {
 
 // Find either an exact ID or the first inclusive block end >= target.
 template <bool AtLeast, std::size_t Capacity>
@@ -110,6 +113,8 @@ inline void increment_permutation_directory(
   }
 }
 
+}  // namespace detail
+
 /**
  * @brief Insert-only successor permutation with a SIMD-searchable directory.
  * @details Blocks store first ID, last ID and inclusive end position in
@@ -118,17 +123,18 @@ inline void increment_permutation_directory(
  * @tparam BlockSize Maximum block length in [2, 254].
  */
 template <std::size_t BlockSize = 16>
-class SimdInsertOnlyPermutation256 {
- public:
-  /** @brief Stable ID assigned at construction or insertion. */
-  struct Id {
-    std::uint8_t value;
+class SimdSuccessorPermutation256
+    : public InsertOnlyPermutationBase<SimdSuccessorPermutation256<BlockSize>,
+                                       std::uint8_t> {
+  using Base = InsertOnlyPermutationBase<SimdSuccessorPermutation256<BlockSize>,
+                                         std::uint8_t>;
+  friend Base;
 
-    bool operator==(const Id&) const = default;
-  };
+ public:
+  using typename Base::Id;
 
   /** @brief Construct the identity permutation on [0, count), count <= 256. */
-  explicit SimdInsertOnlyPermutation256(std::size_t count = 0) noexcept
+  explicit SimdSuccessorPermutation256(std::size_t count = 0) noexcept
       : size_(count) {
     if (count > kCapacity) {
       std::abort();
@@ -148,18 +154,16 @@ class SimdInsertOnlyPermutation256 {
     }
   }
 
-  /** @brief Return the number of assigned IDs. */
-  std::size_t size() const noexcept { return size_; }
+ private:
+  std::size_t size_impl() const noexcept { return size_; }
 
-  /** @brief Return the ID at zero-based position in [0, size()). */
-  Id at(std::size_t position) const noexcept {
+  Id at_impl(std::size_t position) const noexcept {
     assert(position < size_);
     const auto [block, offset] = locate(position);
     return Id{advance(first_[block], offset)};
   }
 
-  /** @brief Return the current zero-based position of an assigned ID. */
-  std::size_t position_of(Id id) const noexcept {
+  std::size_t position_of_impl(Id id) const noexcept {
     assert(id.value < size_);
     auto current = id.value;
     std::size_t distance = 0;
@@ -167,20 +171,18 @@ class SimdInsertOnlyPermutation256 {
       current = next_[current];
       ++distance;
     }
-    const auto block =
-        find_permutation_directory_byte<false>(last_, block_count_, current);
+    const auto block = detail::find_permutation_directory_byte<false>(
+        last_, block_count_, current);
     assert(block < block_count_);
     return ends_[block] - distance;
   }
 
-  /** @brief Return the successor of an assigned, non-last ID. */
-  Id successor(Id id) const noexcept {
+  Id successor_impl(Id id) const noexcept {
     assert(id.value < size_ && id.value != last_[block_count_ - 1]);
     return Id{next_[id.value]};
   }
 
-  /** @brief Insert the next ID at position in [0, size()] when size() < 256. */
-  Id insert(std::size_t position) noexcept {
+  Id insert_impl(std::size_t position) noexcept {
     assert(position <= size_ && size_ < kCapacity);
     const auto id = static_cast<std::uint8_t>(size_);
     if (size_ == 0) {
@@ -207,7 +209,7 @@ class SimdInsertOnlyPermutation256 {
       }
     }
 
-    increment_permutation_directory(ends_, block, block_count_);
+    detail::increment_permutation_directory(ends_, block, block_count_);
     ++size_;
     if (ends_[block] - block_start(block) + 1 > BlockSize) {
       split(block);
@@ -232,7 +234,7 @@ class SimdInsertOnlyPermutation256 {
   }
 
   Location locate(std::size_t position) const noexcept {
-    const auto block = find_permutation_directory_byte<true>(
+    const auto block = detail::find_permutation_directory_byte<true>(
         ends_, block_count_, static_cast<std::uint8_t>(position));
     assert(block < block_count_);
     return {block, position - block_start(block)};
@@ -276,4 +278,4 @@ class SimdInsertOnlyPermutation256 {
   std::array<std::uint8_t, kMaxBlocks> ends_{};
 };
 
-}  // namespace pixie::tree::detail
+}  // namespace pixie::experimental

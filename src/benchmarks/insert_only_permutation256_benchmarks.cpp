@@ -1,7 +1,5 @@
 #include <benchmark/benchmark.h>
-#include <pixie/tree/experimental/array_permutation256.h>
-#include <pixie/tree/experimental/insert_only_permutation256.h>
-#include <pixie/tree/experimental/simd_insert_only_permutation256.h>
+#include <pixie/permutations/experimental/implementations.h>
 
 #include <algorithm>
 #include <array>
@@ -14,9 +12,9 @@
 
 namespace {
 
-using pixie::tree::detail::ArrayPermutation256;
-using pixie::tree::detail::InsertOnlyPermutation256;
-using pixie::tree::detail::SimdInsertOnlyPermutation256;
+using pixie::experimental::ArrayPermutation256;
+using pixie::experimental::SimdSuccessorPermutation256;
+using pixie::experimental::SuccessorPermutation256;
 
 enum class Query { at, inverse, successor };
 enum class History { identity, random_insertions };
@@ -162,22 +160,22 @@ void register_order(const std::string& name) {
 const bool registered = [] {
   register_order<ArrayPermutation256<>>("Array");
   register_order<ArrayPermutation256<true>>("SimdArray");
-  register_order<InsertOnlyPermutation256<4>>("SuccessorB4");
-  register_order<InsertOnlyPermutation256<8>>("SuccessorB8");
-  register_order<InsertOnlyPermutation256<12>>("SuccessorB12");
-  register_order<InsertOnlyPermutation256<16>>("SuccessorB16");
-  register_order<InsertOnlyPermutation256<24>>("SuccessorB24");
-  register_order<InsertOnlyPermutation256<32>>("SuccessorB32");
-  register_order<InsertOnlyPermutation256<64>>("SuccessorB64");
-  register_order<InsertOnlyPermutation256<128>>("SuccessorB128");
-  register_order<SimdInsertOnlyPermutation256<4>>("SimdSuccessorB4");
-  register_order<SimdInsertOnlyPermutation256<8>>("SimdSuccessorB8");
-  register_order<SimdInsertOnlyPermutation256<12>>("SimdSuccessorB12");
-  register_order<SimdInsertOnlyPermutation256<16>>("SimdSuccessorB16");
-  register_order<SimdInsertOnlyPermutation256<24>>("SimdSuccessorB24");
-  register_order<SimdInsertOnlyPermutation256<32>>("SimdSuccessorB32");
-  register_order<SimdInsertOnlyPermutation256<64>>("SimdSuccessorB64");
-  register_order<SimdInsertOnlyPermutation256<128>>("SimdSuccessorB128");
+  register_order<SuccessorPermutation256<4>>("SuccessorB4");
+  register_order<SuccessorPermutation256<8>>("SuccessorB8");
+  register_order<SuccessorPermutation256<12>>("SuccessorB12");
+  register_order<SuccessorPermutation256<16>>("SuccessorB16");
+  register_order<SuccessorPermutation256<24>>("SuccessorB24");
+  register_order<SuccessorPermutation256<32>>("SuccessorB32");
+  register_order<SuccessorPermutation256<64>>("SuccessorB64");
+  register_order<SuccessorPermutation256<128>>("SuccessorB128");
+  register_order<SimdSuccessorPermutation256<4>>("SimdSuccessorB4");
+  register_order<SimdSuccessorPermutation256<8>>("SimdSuccessorB8");
+  register_order<SimdSuccessorPermutation256<12>>("SimdSuccessorB12");
+  register_order<SimdSuccessorPermutation256<16>>("SimdSuccessorB16");
+  register_order<SimdSuccessorPermutation256<24>>("SimdSuccessorB24");
+  register_order<SimdSuccessorPermutation256<32>>("SimdSuccessorB32");
+  register_order<SimdSuccessorPermutation256<64>>("SimdSuccessorB64");
+  register_order<SimdSuccessorPermutation256<128>>("SimdSuccessorB128");
   return true;
 }();
 

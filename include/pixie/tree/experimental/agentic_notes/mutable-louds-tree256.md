@@ -2,9 +2,11 @@
 
 [MutableLoudsTree256](../mutable_louds_tree256.h) owns one ordered LOUDS tree
 with up to 256 nodes. It combines the [leaf insertion kernels](../forest256_insert.h)
-with [InsertOnlyPermutation256](../insert_only_permutation256.h) so callers can
-retain node IDs across edits. This note describes the insertion-only experiment,
-its storage costs and possible extensions.
+with [SuccessorPermutation256](../../../permutations/experimental/successor_permutation256.h)
+so callers can retain node IDs across edits. The permutation implements the
+[InsertOnlyPermutationBase](../../../permutations/experimental/insert_only_permutation.h)
+contract. This note describes the insertion-only experiment, its storage costs
+and possible extensions.
 
 ## Why identity needs its own index
 
@@ -151,10 +153,13 @@ still fits in 256 nodes. Repacking on width changes needs its own cost model.
 
 ## Verification and future work
 
-Use [forest256_insert_tests.cpp](../../../../../src/tests/forest256_insert_tests.cpp)
-in `tree_tests`. Compare both permutation directions against a vector after
-each insertion. Compare stable IDs and ordered children against
-`ReferenceForest`, whose vector indices are creation IDs. Exercise saved
+The shared permutation suite is in
+[insert_only_permutation256_tests.cpp](../../../../../src/tests/insert_only_permutation256_tests.cpp)
+under `permutation_tests`. For tree integration, use
+[forest256_insert_tests.cpp](../../../../../src/tests/forest256_insert_tests.cpp)
+in `tree_tests`. The permutation suite compares both directions against a vector
+after each insertion. The tree suite compares stable IDs and ordered children
+against `ReferenceForest`, whose vector indices are creation IDs. Exercise saved
 parents after shifts, boundary splits, ID 255 with a successor, failed edits,
 view reset during enumeration and paths across sibling groups.
 

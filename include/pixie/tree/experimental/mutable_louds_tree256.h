@@ -1,9 +1,9 @@
 #pragma once
 
+#include <pixie/permutations/experimental/successor_permutation256.h>
 #include <pixie/tree.h>
 #include <pixie/tree/detail/forest256_simd.h>
 #include <pixie/tree/experimental/forest256_insert.h>
-#include <pixie/tree/experimental/insert_only_permutation256.h>
 
 #include <array>
 #include <cstddef>
@@ -30,7 +30,7 @@ class MutableLoudsTree256NodeView {
   friend class experimental::MutableLoudsTree256;
 
   // A distinct one-byte ID keeps stable handles separate from BFS indices.
-  using Node = InsertOnlyPermutation256<>::Id;
+  using Node = pixie::experimental::SuccessorPermutation256<>::Id;
 
  public:
   /** @brief Return the stable ID of the current node. */
@@ -107,7 +107,7 @@ class MutableLoudsTree256NodeView {
         parent_(index == 0 ? 0 : decoded.parent_of(index)),
         last_child_(index == 0 || decoded.is_last_child(index)) {}
 
-  const InsertOnlyPermutation256<>& order() const noexcept;
+  const pixie::experimental::SuccessorPermutation256<>& order() const noexcept;
 
   const experimental::MutableLoudsTree256* tree_;
   Node node_;
@@ -122,7 +122,7 @@ class MutableLoudsTree256NodeView {
 /** @brief Describe the node handle and navigation view of the bounded tree. */
 template <>
 struct TreeTraits<experimental::MutableLoudsTree256> {
-  using Node = detail::InsertOnlyPermutation256<>::Id;
+  using Node = pixie::experimental::SuccessorPermutation256<>::Id;
   using NodeView = detail::MutableLoudsTree256NodeView;
 };
 
@@ -251,12 +251,12 @@ class MutableLoudsTree256 : public TreeBase<MutableLoudsTree256> {
   }
 
   detail::forest256::LoudsForest256 forest_;
-  detail::InsertOnlyPermutation256<> order_;
+  pixie::experimental::SuccessorPermutation256<> order_;
 };
 
 }  // namespace experimental
 
-inline const detail::InsertOnlyPermutation256<>&
+inline const pixie::experimental::SuccessorPermutation256<>&
 detail::MutableLoudsTree256NodeView::order() const noexcept {
   return tree_->order_;
 }

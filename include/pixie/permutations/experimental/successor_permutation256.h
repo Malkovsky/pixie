@@ -1,5 +1,7 @@
 #pragma once
 
+#include <pixie/permutations/experimental/insert_only_permutation.h>
+
 #include <algorithm>
 #include <array>
 #include <bitset>
@@ -7,7 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 
-namespace pixie::tree::detail {
+namespace pixie::experimental {
 
 /**
  * @brief A permutation of [0, size()) supporting insertion of the next ID.
@@ -26,20 +28,21 @@ namespace pixie::tree::detail {
  * directory scans and local link walks at the 256-ID capacity.
  */
 template <std::size_t BlockSize = 16>
-class InsertOnlyPermutation256 {
- public:
-  /** @brief Stable ID assigned at construction or insertion. */
-  struct Id {
-    std::uint8_t value;
+class SuccessorPermutation256
+    : public InsertOnlyPermutationBase<SuccessorPermutation256<BlockSize>,
+                                       std::uint8_t> {
+  using Base = InsertOnlyPermutationBase<SuccessorPermutation256<BlockSize>,
+                                         std::uint8_t>;
+  friend Base;
 
-    bool operator==(const Id&) const = default;
-  };
+ public:
+  using typename Base::Id;
 
   /**
    * @brief Construct the identity permutation on [0, count).
    * @pre count <= 256.
    */
-  explicit InsertOnlyPermutation256(std::size_t count = 0) noexcept
+  explicit SuccessorPermutation256(std::size_t count = 0) noexcept
       : size_(count) {
     assert(count <= kCapacity);
     for (std::size_t i = 1; i < count; ++i) {
@@ -56,24 +59,23 @@ class InsertOnlyPermutation256 {
       const Id last_id{static_cast<std::uint8_t>(end - 1)};
       const Id first_id{static_cast<std::uint8_t>(first)};
 
-      blocks_[i] = {first_id, last_id, /*size=*/static_cast<std::uint8_t>(end - first)};
+      blocks_[i] = {first_id, last_id,
+                    /*size=*/static_cast<std::uint8_t>(end - first)};
       block_ends_[last_id.value] = true;
       first = end;
     }
   }
 
-  /** @brief Return the number of assigned IDs. */
-  std::size_t size() const noexcept { return size_; }
+ private:
+  std::size_t size_impl() const noexcept { return size_; }
 
-  /** @brief Return the ID at zero-based @p position in [0, size()). */
-  Id at(std::size_t position) const noexcept {
+  Id at_impl(std::size_t position) const noexcept {
     assert(position < size_);
     const auto [block, offset] = locate(position);
     return advance(blocks_[block].first, offset);
   }
 
-  /** @brief Return the current zero-based position of an assigned ID. */
-  std::size_t position_of(Id id) const noexcept {
+  std::size_t position_of_impl(Id id) const noexcept {
     assert(id.value < size_);
     std::size_t distance = 0;
     while (!block_ends_[id.value]) {
@@ -93,21 +95,12 @@ class InsertOnlyPermutation256 {
     return end - 1 - distance;
   }
 
-  /**
-   * @brief Follow one link, including across block boundaries.
-   * @pre The assigned ID @p id has a successor.
-   */
-  Id successor(Id id) const noexcept {
+  Id successor_impl(Id id) const noexcept {
     assert(id.value < size_ && id != blocks_[block_count_ - 1].last);
     return next_[id.value];
   }
 
-  /**
-   * @brief Insert and return the next ID at zero-based @p position.
-   * @pre position <= size() and size() < 256.
-   * @details All earlier IDs keep their relative order.
-   */
-  Id insert(std::size_t position) noexcept {
+  Id insert_impl(std::size_t position) noexcept {
     assert(position <= size_ && size_ < kCapacity);
     const Id id{static_cast<std::uint8_t>(size_)};
     if (size_ == 0) {
@@ -211,4 +204,4 @@ class InsertOnlyPermutation256 {
   static_assert(sizeof(blocks_) == 3 * kMaxBlocks);
 };
 
-}  // namespace pixie::tree::detail
+}  // namespace pixie::experimental
