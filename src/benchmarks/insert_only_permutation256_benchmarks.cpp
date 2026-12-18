@@ -8,6 +8,7 @@
 #include <numeric>
 #include <random>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -109,6 +110,7 @@ void permutation_insert(benchmark::State& state) {
     state.PauseTiming();
     std::fill(batch.begin(), batch.end(), initial);
     state.ResumeTiming();
+
     for (std::size_t i = 0; i < kBatchSize; ++i) {
       auto id = batch[i].insert(positions[i]);
       benchmark::DoNotOptimize(id);
@@ -117,6 +119,45 @@ void permutation_insert(benchmark::State& state) {
   }
 
   report_storage(state, initial);
+}
+
+template <class Order>
+void permutation_growth(benchmark::State& state, InsertPosition pattern) {
+  const auto node_count = static_cast<std::size_t>(state.range(0));
+  constexpr std::size_t kBatchSize = 32;
+  const Order empty;
+  std::vector<Order> batch(kBatchSize, empty);
+
+  // Prepare independent random histories, shared across implementations.
+  // Before insertion n, the valid positions are [0, n].
+  std::vector<std::uint8_t> positions(kBatchSize * node_count);
+  std::mt19937 rng(42);
+  for (std::size_t i = 0; i < positions.size(); ++i) {
+    const auto n = i % node_count;
+    const auto position =
+        pattern == InsertPosition::random
+            ? std::uniform_int_distribution<std::size_t>(0, n)(rng)
+            : n * static_cast<std::size_t>(pattern) / 2;
+    positions[i] = static_cast<std::uint8_t>(position);
+  }
+
+  benchmark::DoNotOptimize(batch.data());
+  while (state.KeepRunningBatch(positions.size())) {
+    state.PauseTiming();
+    std::fill(batch.begin(), batch.end(), empty);
+    state.ResumeTiming();
+
+    auto position = positions.begin();
+    for (auto& order : batch) {
+      for (std::size_t n = 0; n < node_count; ++n) {
+        auto id = order.insert(*position++);
+        benchmark::DoNotOptimize(id);
+      }
+    }
+    benchmark::ClobberMemory();
+  }
+
+  report_storage(state, batch.front());
 }
 
 void query_cases(benchmark::internal::Benchmark* row) {
@@ -144,15 +185,32 @@ void register_order(const std::string& name) {
   benchmark::RegisterBenchmark(("Permutation256At/" + name).c_str(),
                                permutation_query<Order, Query::at>)
       ->Apply(query_cases);
+
   benchmark::RegisterBenchmark(("Permutation256PositionOf/" + name).c_str(),
                                permutation_query<Order, Query::inverse>)
       ->Apply(query_cases);
+
   benchmark::RegisterBenchmark(("Permutation256Successor/" + name).c_str(),
                                permutation_query<Order, Query::successor>)
       ->Apply(query_cases);
+
   benchmark::RegisterBenchmark(("Permutation256Insert/" + name).c_str(),
                                permutation_insert<Order>)
       ->Apply(insertion_cases);
+
+  for (const auto& [pattern, label] : {
+           std::pair{InsertPosition::back, "append"},
+           std::pair{InsertPosition::front, "prepend"},
+           std::pair{InsertPosition::middle, "middle"},
+           std::pair{InsertPosition::random, "random"},
+       }) {
+    benchmark::RegisterBenchmark(
+        ("Permutation256Growth/" + name + "/" + label).c_str(),
+        permutation_growth<Order>, pattern)
+        ->ArgName("nodes")
+        ->ArgsProduct({{16, 64, 128, 255, 256}})
+        ->Unit(benchmark::kNanosecond);
+  }
 }
 
 const bool registered = [] {
