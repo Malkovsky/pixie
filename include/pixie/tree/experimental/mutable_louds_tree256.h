@@ -83,20 +83,9 @@ class MutableLoudsTree256NodeView {
   /** @brief Visit the children in order with TreeBase traversal semantics. */
   template <class Visitor>
   void for_each_child(Visitor&& visitor) const {
-    if (degree_ == 0) {
-      return;
-    }
-
-    // A callback may reset this view. Keep the original range and follow
-    // consecutive BFS links even when the children span several blocks.
-    const auto& ids = order();
-    const auto count = degree_;
-    auto child = first_child();
-    visitor(Node{child});
-    for (std::size_t i = 1; i < count; ++i) {
-      child = ids.successor(child);
-      visitor(Node{child});
-    }
+    // A callback may reset this view. Pass the original range by value.
+    order().for_each(first_child_, first_child_ + degree_,
+                     std::forward<Visitor>(visitor));
   }
 
  private:

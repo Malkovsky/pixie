@@ -18,6 +18,7 @@ using pixie::experimental::SimdSuccessorPermutation256;
 using pixie::experimental::SuccessorPermutation256;
 
 enum class Query { at, inverse, successor };
+enum class Enumeration { successor, positions };
 enum class History { identity, random_insertions };
 enum class InsertPosition { front, middle, back, random };
 
@@ -78,6 +79,40 @@ void permutation_query(benchmark::State& state) {
         const typename Order::Id id{static_cast<std::uint8_t>(query)};
         auto result = order.successor(id);
         benchmark::DoNotOptimize(result);
+      }
+    }
+    benchmark::ClobberMemory();
+  }
+
+  report_storage(state, order);
+}
+
+template <class Order, Enumeration Mode>
+void permutation_enumerate(benchmark::State& state) {
+  auto order = make_order<Order>(state);
+  const auto length = static_cast<std::size_t>(state.range(2));
+
+  std::vector<std::size_t> starts(order.size() - length + 1);
+  std::iota(starts.begin(), starts.end(), 0);
+  std::mt19937 rng(43);
+  std::shuffle(starts.begin(), starts.end(), rng);
+
+  const auto visit = [](typename Order::Id id) {
+    benchmark::DoNotOptimize(id);
+  };
+
+  benchmark::DoNotOptimize(order);
+  while (state.KeepRunningBatch(starts.size() * length)) {
+    for (auto first : starts) {
+      const auto last = first + length;
+
+      if constexpr (Mode == Enumeration::successor) {
+        order.for_each(first, last, visit);
+      }
+      if constexpr (Mode == Enumeration::positions) {
+        for (auto position = first; position < last; ++position) {
+          visit(order.at(position));
+        }
       }
     }
     benchmark::ClobberMemory();
@@ -168,6 +203,19 @@ void query_cases(benchmark::internal::Benchmark* row) {
       ->Unit(benchmark::kNanosecond);
 }
 
+void enumeration_cases(benchmark::internal::Benchmark* row) {
+  row->ArgNames({"nodes", "history", "length"})->Unit(benchmark::kNanosecond);
+  for (int nodes : {16, 64, 128, 255, 256}) {
+    for (int length : {4, 16, 64, 256}) {
+      if (length <= nodes) {
+        row->Args({nodes, static_cast<int>(History::identity), length});
+        row->Args(
+            {nodes, static_cast<int>(History::random_insertions), length});
+      }
+    }
+  }
+}
+
 void insertion_cases(benchmark::internal::Benchmark* row) {
   row->ArgNames({"nodes", "history", "position"})
       ->ArgsProduct({{16, 64, 128, 255},
@@ -185,14 +233,21 @@ void register_order(const std::string& name) {
   benchmark::RegisterBenchmark(("Permutation256At/" + name).c_str(),
                                permutation_query<Order, Query::at>)
       ->Apply(query_cases);
-
   benchmark::RegisterBenchmark(("Permutation256PositionOf/" + name).c_str(),
                                permutation_query<Order, Query::inverse>)
       ->Apply(query_cases);
-
   benchmark::RegisterBenchmark(("Permutation256Successor/" + name).c_str(),
                                permutation_query<Order, Query::successor>)
       ->Apply(query_cases);
+
+  benchmark::RegisterBenchmark(
+      ("Permutation256Enumerate/" + name + "/successor").c_str(),
+      permutation_enumerate<Order, Enumeration::successor>)
+      ->Apply(enumeration_cases);
+  benchmark::RegisterBenchmark(
+      ("Permutation256Enumerate/" + name + "/positions").c_str(),
+      permutation_enumerate<Order, Enumeration::positions>)
+      ->Apply(enumeration_cases);
 
   benchmark::RegisterBenchmark(("Permutation256Insert/" + name).c_str(),
                                permutation_insert<Order>)

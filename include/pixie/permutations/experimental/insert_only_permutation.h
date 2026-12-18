@@ -12,8 +12,9 @@ namespace pixie::experimental {
  * survive insertions. Implementations support identity construction from a
  * count and expose size_impl(), at_impl(), position_of_impl(),
  * successor_impl(), and insert_impl() with the facade's semantics below.
- * Private extension points grant friendship to this base. All operations
- * require valid inputs and are noexcept. The concrete type defines capacity.
+ * Private extension points grant friendship to this base. The primitive
+ * operations require valid inputs and are noexcept. The concrete type defines
+ * capacity.
  * @tparam Impl Concrete implementation.
  * @tparam Index Unsigned integer type for IDs, independent of the count type.
  */
@@ -56,6 +57,28 @@ class InsertOnlyPermutationBase {
    * @pre id is assigned and has a successor; behavior is undefined otherwise.
    */
   Id successor(Id id) const noexcept { return impl().successor_impl(id); }
+
+  /**
+   * @brief Visit the IDs in the zero-based half-open range [first, last).
+   * @details Resolve the first position once via at(), then advance using
+   * successor(). An empty range invokes no callbacks. Each ID is passed by
+   * value in permutation order. Exceptions from the visitor propagate.
+   * @pre first <= last <= size(); behavior is undefined outside that range.
+   * The visitor must keep the permutation alive and unchanged during traversal.
+   */
+  template <class Visitor>
+  void for_each(std::size_t first, std::size_t last, Visitor&& visitor) const {
+    if (first == last) {
+      return;
+    }
+
+    auto id = at(first);
+    visitor(Id{id});
+    for (std::size_t position = first + 1; position < last; ++position) {
+      id = successor(id);
+      visitor(Id{id});
+    }
+  }
 
   /**
    * @brief Insert the next ID at zero-based @p position via insert_impl().
