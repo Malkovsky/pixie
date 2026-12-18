@@ -590,6 +590,12 @@ if (PIXIE_BENCHMARKS)
     target_link_libraries(tree_experimental_benchmarks
             benchmark benchmark_main ${PIXIE_DIAGNOSTICS_LIBS})
 
+    add_executable(insert_only_permutation256_benchmarks EXCLUDE_FROM_ALL
+            src/benchmarks/insert_only_permutation256_benchmarks.cpp)
+    target_include_directories(insert_only_permutation256_benchmarks PRIVATE include)
+    target_link_libraries(insert_only_permutation256_benchmarks
+            benchmark benchmark_main ${PIXIE_DIAGNOSTICS_LIBS})
+
     add_library(tree_shape_workloads STATIC src/benchmarks/tree_shape_benchmarks.cpp)
     pixie_enable_project_warnings(tree_shape_workloads)
     target_include_directories(tree_shape_workloads PRIVATE include)

@@ -1,7 +1,9 @@
 #include <gtest/gtest.h>
+#include <pixie/tree/experimental/array_permutation256.h>
 #include <pixie/tree/experimental/forest256_insert.h>
 #include <pixie/tree/experimental/insert_only_permutation256.h>
 #include <pixie/tree/experimental/mutable_louds_tree256.h>
+#include <pixie/tree/experimental/simd_insert_only_permutation256.h>
 
 #include <algorithm>
 #include <array>
@@ -205,9 +207,8 @@ using Tree = pixie::tree::experimental::MutableLoudsTree256;
 using NodeId = Tree::NodeId;
 using Permutation = pixie::tree::detail::InsertOnlyPermutation256<>;
 
-template <std::size_t BlockSize>
+template <class Order>
 void check_insertions(std::size_t initial_size) {
-  using Order = pixie::tree::detail::InsertOnlyPermutation256<BlockSize>;
   using Id = typename Order::Id;
 
   std::mt19937 rng(42);
@@ -240,16 +241,23 @@ void check_insertions(std::size_t initial_size) {
 }
 
 TEST(InsertOnlyPermutation256, PreservesBothDirectionsAcrossSplits) {
-  check_insertions<16>(0);
-  check_insertions<32>(33);
-  check_insertions<3>(4);
-  check_insertions<2>(0);
-  check_insertions<254>(254);
+  using pixie::tree::detail::InsertOnlyPermutation256;
+  check_insertions<InsertOnlyPermutation256<3>>(4);
+  check_insertions<InsertOnlyPermutation256<2>>(0);
+  check_insertions<InsertOnlyPermutation256<254>>(254);
 }
 
-TEST(InsertOnlyPermutation256, RepeatedAppendFillsBlockDirectory) {
+TEST(SimdInsertOnlyPermutation256, PreservesBothDirectionsAcrossSplits) {
+  using pixie::tree::detail::SimdInsertOnlyPermutation256;
+  check_insertions<SimdInsertOnlyPermutation256<3>>(4);
+  check_insertions<SimdInsertOnlyPermutation256<2>>(0);
+  check_insertions<SimdInsertOnlyPermutation256<254>>(254);
+}
+
+template <class Order>
+void check_repeated_append() {
   // Each split freezes a half-full left block and grows the rightmost one.
-  Permutation order;
+  Order order;
   for (std::size_t i = 0; i < 256; ++i) {
     ASSERT_EQ(order.insert(i).value, i);
   }
@@ -260,12 +268,53 @@ TEST(InsertOnlyPermutation256, RepeatedAppendFillsBlockDirectory) {
   }
 }
 
-TEST(InsertOnlyPermutation256, BuildsIdentityThroughCapacity) {
+TEST(InsertOnlyPermutation256, RepeatedAppendFillsBlockDirectory) {
+  check_repeated_append<Permutation>();
+}
+
+TEST(SimdInsertOnlyPermutation256, RepeatedAppendFillsBlockDirectory) {
+  // With B=2 this reaches all 255 directory entries and the end position 255.
+  check_repeated_append<pixie::tree::detail::SimdInsertOnlyPermutation256<2>>();
+}
+
+template <class Order>
+class Permutation256Test : public testing::Test {};
+
+using pixie::tree::detail::ArrayPermutation256;
+using pixie::tree::detail::InsertOnlyPermutation256;
+using pixie::tree::detail::SimdInsertOnlyPermutation256;
+
+using Permutation256Orders = testing::Types<ArrayPermutation256<>,
+                                            ArrayPermutation256<true>,
+                                            InsertOnlyPermutation256<4>,
+                                            InsertOnlyPermutation256<8>,
+                                            InsertOnlyPermutation256<12>,
+                                            InsertOnlyPermutation256<16>,
+                                            InsertOnlyPermutation256<24>,
+                                            InsertOnlyPermutation256<32>,
+                                            InsertOnlyPermutation256<64>,
+                                            InsertOnlyPermutation256<128>,
+                                            SimdInsertOnlyPermutation256<4>,
+                                            SimdInsertOnlyPermutation256<8>,
+                                            SimdInsertOnlyPermutation256<12>,
+                                            SimdInsertOnlyPermutation256<16>,
+                                            SimdInsertOnlyPermutation256<24>,
+                                            SimdInsertOnlyPermutation256<32>,
+                                            SimdInsertOnlyPermutation256<64>,
+                                            SimdInsertOnlyPermutation256<128>>;
+TYPED_TEST_SUITE(Permutation256Test, Permutation256Orders);
+
+TYPED_TEST(Permutation256Test, PreservesBothDirectionsAcrossInsertions) {
+  check_insertions<TypeParam>(0);
+  check_insertions<TypeParam>(33);
+}
+
+TYPED_TEST(Permutation256Test, BuildsIdentityThroughCapacity) {
   for (std::size_t n = 0; n <= 256; ++n) {
-    Permutation order(n);
+    TypeParam order(n);
     ASSERT_EQ(order.size(), n);
     for (std::size_t i = 0; i < n; ++i) {
-      const Permutation::Id id{static_cast<std::uint8_t>(i)};
+      const typename TypeParam::Id id{static_cast<std::uint8_t>(i)};
       ASSERT_EQ(order.at(i), id);
       ASSERT_EQ(order.position_of(id), i);
     }
