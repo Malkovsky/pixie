@@ -1,0 +1,333 @@
+#pragma once
+
+#include <algorithm>
+#include <bit>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <map>
+#include <span>
+#include <stdexcept>
+#include <utility>
+#include <vector>
+
+#if defined(__AVX512F__) || defined(__AVX2__)
+#include <immintrin.h>
+#endif
+
+#include "pixie/decision_tree/categorical.h"
+#include "pixie/decision_tree/detail/validate.h"
+
+namespace pixie::decision_tree {
+
+/// Single-row scoring for mixed trees with at most 32 leaves. Each feature
+/// bin stores one exclusion mask per tree. This favors forests that reuse
+/// thresholds and category IDs across trees.
+class PathMaskForest {
+  friend class PackedPathForest;
+  using Mask = std::uint32_t;
+  struct Rule {
+    std::size_t tree;
+    Mask left;
+    const MixedSplit<double>* node;
+  };
+  using Groups = std::map<std::pair<std::uint32_t, bool>, std::vector<Rule>>;
+  // Strict cuts precede inclusive cuts at the same threshold.
+  using Cut = std::pair<double, bool>;
+
+  struct Table {
+    std::uint32_t feature;
+    bool has_nan_right = false;
+#if defined(__AVX2__) && !defined(__AVX512F__)
+    // Nonzero when categories maps IDs directly to one-based bins.
+    std::uint16_t other_bin = 0;
+#endif
+    std::vector<Cut> cuts;
+    std::vector<std::uint32_t> categories;
+    std::vector<Mask> masks;
+
+    // One-based bin numbers. Zero means no left subtree is excluded.
+    std::size_t bin(double x) const {
+      if (!categories.empty()) {
+        // Truncation maps (-1, 0) to category zero. Check before casting.
+#if defined(__AVX2__) && !defined(__AVX512F__)
+        if (other_bin) {
+          return x > -1 && x < static_cast<double>(categories.size())
+                     ? categories[static_cast<std::uint32_t>(x)]
+                     : other_bin;
+        }
+#endif
+        if (x > -1 && x < 0x1p32) {
+          const auto id = static_cast<std::uint32_t>(x);
+          auto it = std::lower_bound(categories.begin(), categories.end(), id);
+          if (it != categories.end() && *it == id) {
+            return it - categories.begin() + 1;
+          }
+        }
+        return categories.size() + 1;
+      }
+      if (std::isnan(x)) {
+        return has_nan_right ? cuts.size() + 1 : 0;
+      }
+      return std::lower_bound(cuts.begin(), cuts.end(), Cut{x, true}) -
+             cuts.begin();
+    }
+  };
+
+  std::size_t width_ = 0;
+  std::vector<Table> tables_;
+  std::vector<std::size_t> offsets_;
+  std::vector<double> values_;
+
+  static void exclude(Mask* dst, const Mask* src, std::size_t n) {
+    std::size_t i = 0;
+#if defined(__AVX512F__)
+    for (; i + 16 <= n; i += 16) {
+      _mm512_storeu_si512(dst + i,
+                          _mm512_or_si512(_mm512_loadu_si512(dst + i),
+                                          _mm512_loadu_si512(src + i)));
+    }
+#elif defined(__AVX2__)
+    for (; i + 8 <= n; i += 8) {
+      auto* out = reinterpret_cast<__m256i*>(dst + i);
+      auto* in = reinterpret_cast<const __m256i*>(src + i);
+      _mm256_storeu_si256(out, _mm256_or_si256(_mm256_loadu_si256(out),
+                                               _mm256_loadu_si256(in)));
+    }
+#endif
+    for (; i < n; ++i) {
+      dst[i] |= src[i];
+    }
+  }
+
+ public:
+  /// Copies each tree and its n+1 values indexed by original leaf ID. An
+  /// empty tree has one value. Throws invalid_argument for malformed trees,
+  /// mismatched value counts, UINT32_MAX features or NaN numeric thresholds.
+  /// Throws length_error for more than 31 splits or an oversized bin table.
+  PathMaskForest(std::span<const std::vector<MixedSplit<double>>> trees,
+                 std::span<const std::vector<double>> leaf_values) {
+    if (trees.size() != leaf_values.size()) {
+      throw std::invalid_argument("Mismatched tree and value counts");
+    }
+    Groups groups;
+    const auto count = trees.size();
+    offsets_.reserve(count);
+    std::size_t total = 0;
+    for (std::size_t t = 0; t < count; ++t) {
+      if (trees[t].size() > 31) {
+        throw std::length_error("Path masks support at most 32 leaves");
+      }
+      if (leaf_values[t].size() != trees[t].size() + 1) {
+        throw std::invalid_argument("Invalid leaf value count");
+      }
+      total += leaf_values[t].size();
+    }
+    values_.reserve(total);
+    for (std::size_t t = 0; t < count; ++t) {
+      const auto& tree = trees[t];
+      std::vector<Split<double>> splits;
+      splits.reserve(tree.size());
+      for (const auto& [split, categories] : tree) {
+        if (split.feature == UINT32_MAX) {
+          throw std::invalid_argument("Invalid feature");
+        }
+        auto& s = splits.emplace_back(split);
+        if (!categories.empty()) {
+          s.threshold = 0;
+        }
+      }
+      width_ =
+          std::max(width_, detail::Validate<std::uint32_t, double>(splits, {}));
+      offsets_.push_back(values_.size());
+      auto visit = [&](auto& self, std::int32_t i) -> Mask {
+        if (i < 0) {
+          const auto bit = Mask{1} << (values_.size() - offsets_.back());
+          values_.push_back(leaf_values[t][~i]);
+          return bit;
+        }
+        const auto& node = tree[i];
+        const auto left = self(self, node.split.left);
+        groups[{node.split.feature, !node.categories.empty()}].push_back(
+            {t, left, &node});
+        return left | self(self, node.split.right);
+      };
+      visit(visit, tree.empty() ? -1 : 0);
+    }
+
+    tables_ = build_tables(groups, count);
+  }
+
+ private:
+  static std::vector<Table> build_tables(const Groups& groups,
+                                         std::size_t count) {
+    std::vector<Table> tables;
+    tables.reserve(groups.size());
+    for (const auto& [key, rules] : groups) {
+      auto& table = tables.emplace_back();
+      table.feature = key.first;
+      const bool categorical = key.second;
+      auto& ids = table.categories;
+      auto& cuts = table.cuts;
+      for (const auto& rule : rules) {
+        const auto* node = rule.node;
+        if (categorical) {
+          ids.insert(ids.end(), node->categories.begin(),
+                     node->categories.end());
+        } else {
+          cuts.emplace_back(node->split.threshold, !node->split.strict);
+          table.has_nan_right |= node->split.nan_right;
+        }
+      }
+      auto deduplicate = [](auto& v) {
+        std::sort(v.begin(), v.end());
+        v.erase(std::unique(v.begin(), v.end()), v.end());
+        v.shrink_to_fit();
+      };
+      deduplicate(ids);
+      deduplicate(cuts);
+      const auto bins =
+          categorical ? ids.size() + 1 : cuts.size() + table.has_nan_right;
+      if (bins > table.masks.max_size() / count) {
+        throw std::length_error("Path mask table too large");
+      }
+      table.masks.resize(bins * count);
+      for (auto [t, left, node] : rules) {
+        auto* masks = table.masks.data() + t;
+        if (categorical) {
+          auto set = node->categories;
+          std::sort(set.begin(), set.end());
+          for (std::size_t i = 0; i < ids.size(); ++i) {
+            if (!std::binary_search(set.begin(), set.end(), ids[i])) {
+              masks[i * count] |= left;
+            }
+          }
+          masks[ids.size() * count] |= left;
+        } else {
+          const auto& s = node->split;
+          const auto cut = std::lower_bound(cuts.begin(), cuts.end(),
+                                            Cut{s.threshold, !s.strict});
+          masks[(cut - cuts.begin()) * count] |= left;
+          if (s.nan_right) {
+            masks[cuts.size() * count] |= left;
+          }
+        }
+      }
+#if defined(__AVX2__) && !defined(__AVX512F__)
+      // Keep the sorted IDs for sparse domains. Bound the direct map to
+      // twice the ID storage without expanding the per-tree masks.
+      if (categorical && ids.size() < UINT16_MAX &&
+          ids.back() < 2 * ids.size()) {
+        table.other_bin = static_cast<std::uint16_t>(ids.size() + 1);
+        std::vector<std::uint32_t> direct(ids.back() + 1, table.other_bin);
+        for (std::size_t i = 0; i < ids.size(); ++i) {
+          direct[ids[i]] = static_cast<std::uint32_t>(i + 1);
+        }
+        ids.swap(direct);
+      }
+#endif
+      // Crossing a cut rules out its left subtree for every higher bin.
+      for (std::size_t i = 1; i < cuts.size(); ++i) {
+        exclude(table.masks.data() + i * count,
+                table.masks.data() + (i - 1) * count, count);
+      }
+    }
+    return tables;
+  }
+
+  static std::size_t table_bytes(const std::vector<Table>& tables) noexcept {
+    auto bytes = tables.capacity() * sizeof(Table);
+    for (const auto& table : tables) {
+      bytes += table.cuts.capacity() * sizeof(Cut) +
+               table.categories.capacity() * sizeof(std::uint32_t) +
+               table.masks.capacity() * sizeof(Mask);
+    }
+    return bytes;
+  }
+
+  // failed must be 64-byte aligned. Each bin has count lanes, of which
+  // this call combines [base, base + n).
+  static void combine(std::span<const Table> tables,
+                      std::span<const double> row,
+                      std::size_t count,
+                      std::size_t base,
+                      std::size_t n,
+                      Mask* failed) {
+    std::fill_n(failed, n, 0);
+#if defined(__AVX2__) && !defined(__AVX512F__)
+    const Mask* sources[32];
+    std::size_t used = 0;
+#endif
+    for (const auto& table : tables) {
+      const auto bin = table.bin(row[table.feature]);
+      if (bin != 0) {
+        const auto* src = table.masks.data() + (bin - 1) * count + base;
+#if defined(__AVX2__) && !defined(__AVX512F__)
+        if (n >= 32 && used < 32) {
+          sources[used++] = src;
+          continue;
+        }
+#endif
+        exclude(failed, src, n);
+      }
+    }
+#if defined(__AVX2__) && !defined(__AVX512F__)
+    // Reuse four accumulators across bins. Include any sources already
+    // merged above when the row exceeded the bounded pointer buffer.
+    std::size_t k = 0;
+    for (; k + 32 <= n; k += 32) {
+      auto* out = reinterpret_cast<__m256i*>(failed + k);
+      __m256i masks[4];
+      for (int i = 0; i < 4; ++i) {
+        masks[i] = _mm256_load_si256(out + i);
+      }
+      for (std::size_t j = 0; j < used; ++j) {
+        const auto* in = reinterpret_cast<const __m256i*>(sources[j] + k);
+        for (int i = 0; i < 4; ++i) {
+          masks[i] = _mm256_or_si256(masks[i], _mm256_loadu_si256(in + i));
+        }
+      }
+      for (int i = 0; i < 4; ++i) {
+        _mm256_store_si256(out + i, masks[i]);
+      }
+    }
+    if (k != n) {
+      for (std::size_t j = 0; j < used; ++j) {
+        exclude(failed + k, sources[j] + k, n - k);
+      }
+    }
+#endif
+  }
+
+ public:
+  /// Owned buffer capacity, including all bin tables and leaf values, but
+  /// excluding the object itself, allocator overhead and construction scratch.
+  std::size_t size_bytes() const noexcept {
+    return table_bytes(tables_) + offsets_.capacity() * sizeof(std::size_t) +
+           values_.capacity() * sizeof(double);
+  }
+
+  /// Returns the raw sum in input tree order, or zero for an empty forest.
+  /// Borrows row only for this call. Throws invalid_argument for a short row.
+  double evaluate(std::span<const double> row) const {
+    if (row.size() < width_) {
+      throw std::invalid_argument("Short input row");
+    }
+    constexpr std::size_t block = 1024;
+    const auto count = offsets_.size();
+    double sum = 0;
+    for (std::size_t base = 0; base < count; base += block) {
+      const auto n = std::min(block, count - base);
+      alignas(64) Mask failed[block];
+      combine(tables_, row, count, base, n, failed);
+      // The reached leaf survives. Every earlier DFS leaf diverged at a
+      // failed left turn, so only the first surviving bit matters.
+      for (std::size_t i = 0; i < n; ++i) {
+        sum += values_[offsets_[base + i] + std::countr_one(failed[i])];
+      }
+    }
+    return sum;
+  }
+};
+
+}  // namespace pixie::decision_tree

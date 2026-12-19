@@ -343,6 +343,9 @@ if (PIXIE_TESTS)
             gtest_main
             ${PIXIE_DIAGNOSTICS_LIBS})
 
+    add_executable(decision_tree_tests src/tests/decision_tree.cpp)
+    target_link_libraries(decision_tree_tests PRIVATE pixie::pixie gtest_main)
+
     add_executable(wavelet_tree_tests
             src/tests/wavelet_tree_tests.cpp)
     target_include_directories(wavelet_tree_tests
@@ -460,6 +463,7 @@ if (PIXIE_TESTS)
             benchmark_tests
             test_rmm
             tree_tests
+            decision_tree_tests
             wavelet_tree_tests
             file_archive_tests
             storage_tests
@@ -537,6 +541,9 @@ if (PIXIE_BENCHMARKS)
                 benchmark
                 ${PIXIE_DIAGNOSTICS_LIBS})
     endif ()
+
+    add_executable(decision_tree_benchmarks src/benchmarks/decision_tree.cpp)
+    target_link_libraries(decision_tree_benchmarks PRIVATE pixie::pixie benchmark_main)
 
     add_executable(wavelet_tree_benchmarks
             src/benchmarks/wavelet_tree_benchmarks.cpp)
@@ -652,6 +659,7 @@ if (PIXIE_BENCHMARKS)
             rank_select_benchmarks
             rmm_benchmarks
             rmq_benchmarks
+            decision_tree_benchmarks
             wavelet_tree_benchmarks
             file_archive_benchmarks
             integer_vector_benchmarks
