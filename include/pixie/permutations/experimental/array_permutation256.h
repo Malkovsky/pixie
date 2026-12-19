@@ -103,6 +103,15 @@ class ArrayPermutation256
     return at_impl(position_of_impl(id) + 1);
   }
 
+  template <class Visitor>
+  void for_each_impl(std::size_t first,
+                     std::size_t last,
+                     Visitor&& visitor) const {
+    for (std::size_t position = first; position < last; ++position) {
+      visitor(at_impl(position));
+    }
+  }
+
   Id insert_impl(std::size_t position) noexcept {
     assert(position <= size_ && size_ < ids_.size());
     const Id id{static_cast<std::uint8_t>(size_)};

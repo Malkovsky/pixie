@@ -114,6 +114,31 @@ TYPED_TEST(Permutation256Test, PreservesBothDirectionsAcrossInsertions) {
   check_insertions<TypeParam>(33);
 }
 
+TYPED_TEST(Permutation256Test, VisitsHalfOpenRangesInOrder) {
+  using Id = typename TypeParam::Id;
+  TypeParam order;
+  std::vector<Id> expected;
+  const auto check_range = [&](std::size_t first, std::size_t last) {
+    std::vector<Id> visited;
+    order.for_each(first, last, [&](Id id) { visited.push_back(id); });
+    EXPECT_EQ(visited, (std::vector<Id>(expected.begin() + first,
+                                        expected.begin() + last)));
+  };
+
+  check_range(0, 0);
+  for (std::size_t n = 0; n < 256; ++n) {
+    const auto position = n / 2;
+    const auto id = order.insert(position);
+    expected.insert(expected.begin() + position, id);
+  }
+  check_range(0, 0);
+  check_range(32, 32);
+  check_range(256, 256);
+  check_range(0, 256);
+  check_range(17, 129);
+  check_range(255, 256);
+}
+
 TYPED_TEST(Permutation256Test, BuildsIdentityThroughCapacity) {
   for (std::size_t n = 0; n <= 256; ++n) {
     TypeParam order(n);
