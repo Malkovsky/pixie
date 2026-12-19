@@ -2,11 +2,15 @@
 
 [MutableLoudsTree256](../mutable_louds_tree256.h) owns one ordered LOUDS tree
 with up to 256 nodes. It combines the [leaf insertion kernels](../forest256_insert.h)
-with [SuccessorPermutation256](../../../permutations/experimental/successor_permutation256.h)
-so callers can retain node IDs across edits. The permutation implements the
+with a compile-time-selected permutation so callers can retain node IDs across
+edits. `MutableLoudsTree256<Permutation>` accepts a byte-ID implementation of
 [InsertOnlyPermutationBase](../../../permutations/experimental/insert_only_permutation.h)
-contract. This note describes the insertion-only experiment, its storage costs
-and possible extensions.
+with capacity for 256 IDs. The default is
+[ArrayPermutation256<true>](../../../permutations/experimental/array_permutation256.h),
+which searches the contiguous ID array using SIMD when supported. The scalar
+array and both successor variants can be selected through the same template.
+This note describes the insertion-only experiment, its storage costs and possible
+extensions.
 
 ## Why identity needs its own index
 
@@ -16,8 +20,8 @@ elsewhere in the tree. A leaf inserted at BFS position
 relative order. This reduces the identity problem to inserting one fresh
 element into an ordered sequence.
 
-The public handle is a one-byte `MutableLoudsTree256::NodeId`. Only the
-implementation works with BFS positions.
+The public handle is a one-byte `MutableLoudsTree256<Permutation>::NodeId`.
+Only the implementation works with BFS positions.
 The [TreeBase contract](../../../tree.h) allows implementation-specific numbering.
 
 - IDs are local to one tree. Root ID is zero. `from_bfs_degrees` assigns the
@@ -125,7 +129,7 @@ kernel cost. These bounds describe the index work separately from topology.
 
 - **Default.** Balance the two terms in `B + N/B` at `B = √N = 16`.
   The permutation accepts a compile-time block size from 2 through 254.
-  The tree uses the default. The size stays fixed as the tree grows. Actual
+  The block size stays fixed as the successor permutation grows. Actual
   constants depend on sequential scans and dependent link loads.
 - **Adaptive alternative.** To track `B = Θ(√n)` for a growing array, double
   `B` when `n > B²`. Rebuild the directory and bitmap in one chain walk.
@@ -143,9 +147,9 @@ metadata is `O(√n log n)` bits. With the default block size, budget 256
 bytes for links, 32 for marks, 93 for the directory and 3 for the counters.
 Each of the 31 directory records contains two one-byte IDs and a one-byte
 length. Compile-time checks enforce both array sizes without packing attributes.
-On x86-64 with GCC 13, the permutation occupies 384 bytes and the 64-byte
-aligned tree occupies 448 bytes including LOUDS. Putting the two-byte count
-before the directory matters here. An extra byte of padding can push the
+On x86-64 with GCC 13, the successor permutation with `B = 16` occupies 384
+bytes and the corresponding 64-byte aligned tree occupies 448 bytes including
+LOUDS. Putting the two-byte count before the directory matters here. An extra byte of padding can push the
 owner over a cache-line boundary.
 
 Global IDs in a larger tree will need wider storage even if each forest
@@ -158,7 +162,8 @@ The shared permutation suite is in
 under `permutation_tests`. For tree integration, use
 [forest256_insert_tests.cpp](../../../../../src/tests/forest256_insert_tests.cpp)
 in `tree_tests`. The permutation suite compares both directions against a vector
-after each insertion. The tree suite compares stable IDs and ordered children
+after each insertion. The typed tree suite exercises all four scalar/SIMD
+permutation configurations and compares stable IDs and ordered children
 against `ReferenceForest`, whose vector indices are creation IDs. Exercise saved
 parents after shifts, boundary splits, ID 255 with a successor, failed edits,
 view reset during enumeration and paths across sibling groups.

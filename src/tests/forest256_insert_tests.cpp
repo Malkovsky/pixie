@@ -1,4 +1,7 @@
 #include <gtest/gtest.h>
+#include <pixie/permutations/experimental/array_permutation256.h>
+#include <pixie/permutations/experimental/simd_successor_permutation256.h>
+#include <pixie/permutations/experimental/successor_permutation256.h>
 #include <pixie/tree/experimental/forest256_insert.h>
 #include <pixie/tree/experimental/mutable_louds_tree256.h>
 
@@ -200,10 +203,24 @@ TEST(Forest256Insert, ReturnsNulloptForInvalidPositionsWithoutMutation) {
                          std::begin(before.words)));
 }
 
-using Tree = pixie::tree::experimental::MutableLoudsTree256;
-using NodeId = Tree::NodeId;
+using pixie::experimental::ArrayPermutation256;
+using pixie::experimental::SimdSuccessorPermutation256;
+using pixie::experimental::SuccessorPermutation256;
+using pixie::tree::experimental::MutableLoudsTree256;
 
-TEST(Forest256Insert, OwningApiNavigatesAfterRepeatedEdits) {
+template <class Tree>
+class Forest256MutableTreeTest : public testing::Test {};
+
+using MutableTrees =
+    testing::Types<MutableLoudsTree256<>,
+                   MutableLoudsTree256<ArrayPermutation256<>>,
+                   MutableLoudsTree256<SuccessorPermutation256<>>,
+                   MutableLoudsTree256<SimdSuccessorPermutation256<>>>;
+TYPED_TEST_SUITE(Forest256MutableTreeTest, MutableTrees);
+
+TYPED_TEST(Forest256MutableTreeTest, OwningApiNavigatesAfterRepeatedEdits) {
+  using Tree = TypeParam;
+  using NodeId = typename Tree::NodeId;
   Tree tree;
   const auto root = tree.root();
   EXPECT_EQ(tree.size(), 1u);
@@ -251,7 +268,7 @@ TEST(Forest256Insert, OwningApiNavigatesAfterRepeatedEdits) {
   EXPECT_FALSE(view.is_last_child());
   EXPECT_EQ(view.next_sibling(), middle);
 
-  Tree::PathView path(tree);
+  typename Tree::PathView path(tree);
   path.move_to_first_child();
   path.move_to_next_sibling();
   path.move_to_first_child();
@@ -260,7 +277,8 @@ TEST(Forest256Insert, OwningApiNavigatesAfterRepeatedEdits) {
   EXPECT_EQ(path.node(), middle);
 }
 
-TEST(Forest256Insert, StableIdsMatchReferenceThroughCapacity) {
+TYPED_TEST(Forest256MutableTreeTest, StableIdsMatchReferenceThroughCapacity) {
+  using Tree = TypeParam;
   Tree tree;
   ReferenceForest reference(1);
   std::mt19937 rng(43);
@@ -291,7 +309,9 @@ TEST(Forest256Insert, StableIdsMatchReferenceThroughCapacity) {
   }
 }
 
-TEST(Forest256Insert, OwningApiChecksPositionsAndCapacity) {
+TYPED_TEST(Forest256MutableTreeTest, OwningApiChecksPositionsAndCapacity) {
+  using Tree = TypeParam;
+  using NodeId = typename Tree::NodeId;
   Tree tree;
   const auto root = tree.root();
   const auto invalid = NodeId{1};
@@ -326,7 +346,9 @@ TEST(Forest256Insert, OwningApiChecksPositionsAndCapacity) {
   EXPECT_EQ(expected, 0u);
 }
 
-TEST(Forest256Insert, BuildsAndEditsTreeFromBfsDegrees) {
+TYPED_TEST(Forest256MutableTreeTest, BuildsAndEditsTreeFromBfsDegrees) {
+  using Tree = TypeParam;
+  using NodeId = typename Tree::NodeId;
   const std::array<std::uint16_t, 4> degrees{2, 1, 0, 0};
   auto tree = Tree::from_bfs_degrees(degrees);
   EXPECT_EQ(tree.size(), degrees.size());
@@ -341,7 +363,8 @@ TEST(Forest256Insert, BuildsAndEditsTreeFromBfsDegrees) {
   EXPECT_EQ(tree.parentheses(), "((())()())");
 }
 
-TEST(Forest256Insert, RejectsInvalidBfsDegrees) {
+TYPED_TEST(Forest256MutableTreeTest, RejectsInvalidBfsDegrees) {
+  using Tree = TypeParam;
   const std::array<std::uint16_t, 257> oversized{};
   const std::array<std::uint16_t, 3> disconnected{0, 2, 0};
   const std::array<std::uint16_t, 2> too_many_children{2, 0};

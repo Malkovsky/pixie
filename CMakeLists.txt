@@ -587,7 +587,7 @@ if (PIXIE_BENCHMARKS)
             ${PIXIE_DIAGNOSTICS_LIBS})
 
     add_executable(tree_experimental_benchmarks EXCLUDE_FROM_ALL
-            src/benchmarks/forest256_insert_benchmarks.cpp
+            src/benchmarks/mutable_louds_tree256_benchmarks.cpp
             src/benchmarks/tree_experimental_benchmarks.cpp)
     target_include_directories(tree_experimental_benchmarks PRIVATE include)
     target_link_libraries(tree_experimental_benchmarks

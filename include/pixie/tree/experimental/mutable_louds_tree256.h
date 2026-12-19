@@ -1,11 +1,13 @@
 #pragma once
 
-#include <pixie/permutations/experimental/successor_permutation256.h>
+#include <pixie/permutations/experimental/array_permutation256.h>
+#include <pixie/permutations/experimental/insert_only_permutation.h>
 #include <pixie/tree.h>
 #include <pixie/tree/detail/forest256_simd.h>
 #include <pixie/tree/experimental/forest256_insert.h>
 
 #include <array>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -16,6 +18,7 @@
 namespace pixie::tree {
 
 namespace experimental {
+template <class Permutation = pixie::experimental::ArrayPermutation256<true>>
 class MutableLoudsTree256;
 }
 
@@ -26,11 +29,12 @@ namespace detail {
  * @details The tree must outlive the view and stay unchanged while it is used.
  * A successful insertion invalidates existing views.
  */
+template <class Permutation>
 class MutableLoudsTree256NodeView {
-  friend class experimental::MutableLoudsTree256;
+  friend class experimental::MutableLoudsTree256<Permutation>;
 
   // A distinct one-byte ID keeps stable handles separate from BFS indices.
-  using Node = pixie::experimental::SuccessorPermutation256<>::Id;
+  using Node = typename Permutation::Id;
 
  public:
   /** @brief Return the stable ID of the current node. */
@@ -79,27 +83,17 @@ class MutableLoudsTree256NodeView {
   /** @brief Visit the children in order with TreeBase traversal semantics. */
   template <class Visitor>
   void for_each_child(Visitor&& visitor) const {
-    if (degree_ == 0) {
-      return;
-    }
-
-    // A callback may reset this view. Keep the original range and follow
-    // consecutive BFS links even when the children span several blocks.
-    const auto& ids = order();
-    const auto count = degree_;
-    auto child = first_child();
-    visitor(Node{child});
-    for (std::size_t i = 1; i < count; ++i) {
-      child = ids.successor(child);
-      visitor(Node{child});
-    }
+    // A callback may reset this view. Pass the original range by value.
+    order().for_each(first_child_, first_child_ + degree_,
+                     std::forward<Visitor>(visitor));
   }
 
  private:
-  MutableLoudsTree256NodeView(const experimental::MutableLoudsTree256& tree,
-                              Node node,
-                              std::uint8_t index,
-                              const forest256::LevelCsr256& decoded)
+  MutableLoudsTree256NodeView(
+      const experimental::MutableLoudsTree256<Permutation>& tree,
+      Node node,
+      std::uint8_t index,
+      const forest256::LevelCsr256& decoded)
       : tree_(&tree),
         node_(node),
         degree_(static_cast<std::uint8_t>(decoded.degree(index))),
@@ -107,9 +101,9 @@ class MutableLoudsTree256NodeView {
         parent_(index == 0 ? 0 : decoded.parent_of(index)),
         last_child_(index == 0 || decoded.is_last_child(index)) {}
 
-  const pixie::experimental::SuccessorPermutation256<>& order() const noexcept;
+  const Permutation& order() const noexcept;
 
-  const experimental::MutableLoudsTree256* tree_;
+  const experimental::MutableLoudsTree256<Permutation>* tree_;
   Node node_;
   std::uint8_t degree_;
   std::uint8_t first_child_;
@@ -120,10 +114,10 @@ class MutableLoudsTree256NodeView {
 }  // namespace detail
 
 /** @brief Describe the node handle and navigation view of the bounded tree. */
-template <>
-struct TreeTraits<experimental::MutableLoudsTree256> {
-  using Node = pixie::experimental::SuccessorPermutation256<>::Id;
-  using NodeView = detail::MutableLoudsTree256NodeView;
+template <class Permutation>
+struct TreeTraits<experimental::MutableLoudsTree256<Permutation>> {
+  using Node = typename Permutation::Id;
+  using NodeView = detail::MutableLoudsTree256NodeView<Permutation>;
 };
 
 namespace experimental {
@@ -133,12 +127,24 @@ namespace experimental {
  * @details Nodes and their numbers remain valid across leaf insertions in
  * the same tree. Successful insertions invalidate navigation and path views.
  * Obtain a fresh view with navigate() using the saved node ID.
+ * @tparam Permutation Concrete InsertOnlyPermutationBase implementation with
+ * byte-sized IDs and capacity for all 256 IDs. The default uses a contiguous
+ * array with SIMD inverse lookup when supported.
  */
-class MutableLoudsTree256 : public TreeBase<MutableLoudsTree256> {
-  friend class TreeBase<MutableLoudsTree256>;
-  friend class detail::MutableLoudsTree256NodeView;
+template <class Permutation>
+class MutableLoudsTree256 : public TreeBase<MutableLoudsTree256<Permutation>> {
+  static_assert(std::derived_from<
+                Permutation,
+                pixie::experimental::InsertOnlyPermutationBase<Permutation,
+                                                               std::uint8_t>>);
+  using Base = TreeBase<MutableLoudsTree256<Permutation>>;
+  friend Base;
+  friend class detail::MutableLoudsTree256NodeView<Permutation>;
 
  public:
+  using typename Base::Node;
+  using typename Base::NodeView;
+
   /** @brief A stable ID local to this tree. The root has ID zero. */
   using NodeId = Node;
 
@@ -235,7 +241,7 @@ class MutableLoudsTree256 : public TreeBase<MutableLoudsTree256> {
     check_node(node);
     const auto index = static_cast<std::uint8_t>(order_.position_of(node));
     detail::forest256::LevelCsr256 decoded;
-    detail::forest256::unpack_louds(forest_, decoded, size());
+    detail::forest256::unpack_louds(forest_, decoded, this->size());
     return NodeView(*this, node, index, decoded);
   }
 
@@ -245,23 +251,25 @@ class MutableLoudsTree256 : public TreeBase<MutableLoudsTree256> {
         order_(degrees.size()) {}
 
   void check_node(Node node) const {
-    if (node.value >= size()) {
+    if (node.value >= this->size()) {
       throw std::out_of_range("MutableLoudsTree256: node ID out of range");
     }
   }
 
   detail::forest256::LoudsForest256 forest_;
-  pixie::experimental::SuccessorPermutation256<> order_;
+  Permutation order_;
 };
 
 }  // namespace experimental
 
-inline const pixie::experimental::SuccessorPermutation256<>&
-detail::MutableLoudsTree256NodeView::order() const noexcept {
+template <class Permutation>
+inline const Permutation&
+detail::MutableLoudsTree256NodeView<Permutation>::order() const noexcept {
   return tree_->order_;
 }
 
-inline void detail::MutableLoudsTree256NodeView::reset(Node node) {
+template <class Permutation>
+inline void detail::MutableLoudsTree256NodeView<Permutation>::reset(Node node) {
   *this = tree_->navigate(node);
 }
 
