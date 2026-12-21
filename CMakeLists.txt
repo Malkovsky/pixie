@@ -466,7 +466,10 @@ if (PIXIE_TESTS)
 
     add_executable(map_tests src/tests/map_tests.cpp)
     target_include_directories(map_tests PUBLIC include)
-    target_link_libraries(map_tests gtest gtest_main tpht ${PIXIE_DIAGNOSTICS_LIBS})
+    target_link_libraries(map_tests gtest gtest_main ${PIXIE_DIAGNOSTICS_LIBS})
+    if (PIXIE_TPHT_SUPPORT)
+        target_link_libraries(map_tests tpht)
+    endif ()
 
     set(PIXIE_TEST_TARGETS
             permutation_tests
