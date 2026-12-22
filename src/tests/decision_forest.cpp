@@ -66,6 +66,37 @@ TEST(DecisionForestOptimization, IndexPolicyIsIndependentOfSerializedModel) {
   }
 }
 
+TEST(DecisionForestOptimization, WideDomainsPreserveThresholdsAfterRestore) {
+  // Exceed the packed column limit, then the optional bin-by-tree index budget.
+  for (size_t columns : {65, 1}) {
+    SCOPED_TRACE(columns);
+    const double values[] = {1, 0};
+    std::vector<Split<double>> splits(columns == 1 ? 2049 : columns);
+    std::vector<Tree<double>> trees;
+    for (uint32_t i = 0; i < splits.size(); ++i) {
+      splits[i] = {columns == 1 ? 0u : i, leaf(0), leaf(1), double(i)};
+      trees.push_back({std::span(splits).subspan(i, 1), values});
+    }
+    const DecisionForest<double> forest({.trees = trees});
+    VectorOutputSink sink;
+    BinaryWriter writer(sink);
+    forest.serialize(writer);
+    writer.finish();
+    BinaryReader reader(sink.bytes());
+    const auto restored = DecisionForest<double>::deserialize(reader);
+    std::vector<double> row(columns, 32);
+    for (const auto* model : {&forest, &restored}) {
+      EXPECT_GE(model->size_bytes(), trees.size() * sizeof(values));
+      EXPECT_EQ(model->predict(row), trees.size() - 32);
+      std::vector<double> parts(trees.size());
+      model->predict_per_tree(row, 1, columns, parts);
+      for (size_t i = 0; i < parts.size(); ++i) {
+        ASSERT_EQ(parts[i], i >= 32 ? 1 : 0) << i;
+      }
+    }
+  }
+}
+
 TYPED_TEST(DecisionForestTest, OwnsModelAndRoutesCategories) {
   using T = TypeParam;
   uint32_t ids[] = {0, 7, 65537};
@@ -383,12 +414,28 @@ TYPED_TEST(DecisionForestTest, WeightedVectorAndSingleChannelTrees) {
   CheckMultiOutput(MultiOutputForest<TypeParam>());
 }
 
+TEST(DecisionForestValidation, ChildIndicesMustFitSignedEncoding) {
+  EXPECT_EQ(node(INT32_MAX), INT32_MAX);
+  EXPECT_EQ(leaf(INT32_MAX), INT32_MIN);
+  EXPECT_THROW((void)node(size_t{INT32_MAX} + 1), std::invalid_argument);
+  EXPECT_THROW((void)leaf(size_t{INT32_MAX} + 1), std::invalid_argument);
+}
+
 TYPED_TEST(DecisionForestTest, RejectsInvalidModels) {
   using T = TypeParam;
   using Forest = DecisionForest<T>;
   const double values[] = {1, 2};
   Split<T> splits[] = {{1, leaf(0), leaf(1)}};
   Tree<T> trees[] = {{splits, values}};
+  const uint32_t ids[] = {7};
+  splits[0].categories = ids;
+  EXPECT_THROW((Forest({.trees = trees})), std::invalid_argument);
+  splits[0].categories = {};
+  const Split<T> disconnected[] = {{0, leaf(0), leaf(1)},
+                                   {1, leaf(1), leaf(2)}};
+  const double scores[] = {1, 2, 3};
+  const Tree<T> unreachable[] = {{disconnected, scores}};
+  EXPECT_THROW((Forest({.trees = unreachable})), std::invalid_argument);
   EXPECT_THROW((Forest({.trees = trees, .feature_count = 1})),
                std::invalid_argument);
   EXPECT_THROW((Forest({.trees = trees, .output_count = 0})),
@@ -468,6 +515,46 @@ TYPED_TEST(DecisionForestTest, MdspanChecksIndividualExtents) {
                std::invalid_argument);
 }
 #endif
+
+TYPED_TEST(DecisionForestTest, MalformedPayloadLeavesReaderAtSecondFrame) {
+  using Forest = DecisionForest<TypeParam>;
+  const auto forest = MultiOutputForest<TypeParam>();
+  VectorOutputSink sink;
+  BinaryWriter writer(sink);
+  forest.serialize(writer);
+  const size_t start = writer.size_bytes();
+  forest.serialize(writer);
+  writer.finish();
+  auto bytes = sink.take();
+  BinaryReader reader(bytes);
+  CheckMultiOutput(Forest::deserialize(reader));
+  ASSERT_EQ(reader.position(), start);
+
+  // Frame header, threshold width, feature count, then output count.
+  const size_t outputs = start + 24 + 1 + 8;
+  // Output count, scale, three biases, two category IDs and one split.
+  const size_t tags =
+      outputs + 5 * 8 + (8 + 2 * 4) + 8 + 12 + sizeof(TypeParam);
+  const size_t categories = tags + 2;
+  const size_t first_tree = categories + 8 + (8 + 7 * 8) + 8;
+  auto reject = [&](size_t offset, std::byte value) {
+    SCOPED_TRACE(offset);
+    const auto original = bytes.at(offset);
+    bytes[offset] = value;
+    EXPECT_THROW(Forest::deserialize(reader), SerializationError);
+    EXPECT_EQ(reader.position(), start);
+    bytes[offset] = original;
+  };
+  reject(start + 24, std::byte{0});  // Wrong threshold width.
+  reject(outputs, std::byte{0});
+  reject(outputs, std::byte{255});  // Bias array exceeds frame.
+  reject(tags, std::byte{255});
+  reject(tags + 1, std::byte{255});
+  reject(categories, std::byte{3});      // Overrun category storage.
+  reject(categories, std::byte{1});      // Leave one category unused.
+  reject(first_tree + 8, std::byte{5});  // Incomplete vector leaf.
+  CheckMultiOutput(Forest::deserialize(reader));
+}
 
 TYPED_TEST(DecisionForestTest, SerializationConsumesOneFrameAndRollsBack) {
   using Forest = DecisionForest<TypeParam>;

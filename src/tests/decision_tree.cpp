@@ -14,6 +14,7 @@
 #include <random>
 #include <span>
 #include <stdexcept>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -220,6 +221,28 @@ TYPED_TEST(ForestTest, WideBottomDomains) {
   }
 }
 
+TEST(DecisionTreeScores, RepresentationLimits) {
+  std::vector<std::vector<MixedSplit<double>>> trees(1);
+  std::vector<std::vector<double>> values;
+  EXPECT_THROW(PathMaskForest(trees, values), std::invalid_argument);
+  EXPECT_THROW(BottomUpForest<double>(trees, values), std::invalid_argument);
+  EXPECT_THROW(PackedBottomForest<double>(trees, values),
+               std::invalid_argument);
+
+  values = {{1, 2}};
+  trees.front().push_back({{UINT32_MAX, 0, -1, -2}, {}});
+  EXPECT_THROW(PathMaskForest(trees, values), std::invalid_argument);
+  EXPECT_THROW(BottomUpForest<double>(trees, values), std::invalid_argument);
+  trees.front().front().split.feature = 0;
+  EXPECT_THROW(PathMaskForest(trees, values, 0), std::length_error);
+  trees.resize(65, trees.front());
+  values.resize(65, values.front());
+  for (unsigned i = 0; i < trees.size(); ++i) {
+    trees[i][0].split.feature = i;
+  }
+  EXPECT_THROW(BottomUpForest<double>(trees, values), std::length_error);
+}
+
 TYPED_TEST(ForestTest, PackedMixedTilesAndTails) {
   using T = TypeParam;
   // Combining the constants before scoring the intervening tree changes the
@@ -232,6 +255,10 @@ TYPED_TEST(ForestTest, PackedMixedTilesAndTails) {
     values.back().push_back(i + 1);
   }
   values.back().push_back(33);
+  EXPECT_THROW(BottomUpForest<T>(trees, values), std::length_error);
+  if constexpr (std::is_same_v<T, double>) {
+    EXPECT_THROW(PathMaskForest(trees, values), std::length_error);
+  }
 
   std::mt19937 rng(481);
   for (int leaves : {31, 255, 1, 32, 64}) {
@@ -271,6 +298,22 @@ TYPED_TEST(ForestTest, PackedMixedTilesAndTails) {
         SourceScore<T>(trees, values, std::span(rows).last(width)));
   }
   const PackedBottomForest<T> batch(trees, values);
+  const auto [exported, payloads] = batch.export_model();
+  const PackedBottomForest<T> restored(exported, payloads);
+  std::vector<double> scores(expected.size(), NAN);
+  restored.evaluate(rows, scores.size(), width, scores);
+  EXPECT_EQ(scores, expected);
+
+  const auto row = std::span(rows).first(width);
+  std::array<double, 1> result{1};
+  batch.evaluate_range(row, 1, width, result, 2, 2);
+  EXPECT_EQ(result[0], 0);
+  EXPECT_THROW(batch.evaluate_range(row, 1, width, result, 2, 1),
+               std::invalid_argument);
+  EXPECT_THROW(batch.evaluate(row, 2, width, result), std::invalid_argument);
+  EXPECT_THROW(batch.contributions(row, result), std::invalid_argument);
+  values.back().pop_back();
+  EXPECT_THROW(PackedBottomForest<T>(trees, values), std::invalid_argument);
   for (size_t n :
        {0, 1, 31, 32, 33, 63, 64, 65, 255, 256, 257, 511, 512, 513}) {
     std::vector<double> out(n, NAN);
