@@ -85,7 +85,7 @@ class CompactForest {
              s.comparison == Comparison::In ? FloatType{} : s.threshold, s.left,
              s.right});
       }
-      Validate<std::uint32_t, FloatType>(topology, {});
+      Validate<FloatType>(topology);
       programs_.push_back({code_.size(), values_.size(),
                            static_cast<std::uint32_t>(tree.splits.size()),
                            tree.output, tree.output_count});

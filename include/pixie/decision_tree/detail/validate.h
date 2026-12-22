@@ -10,15 +10,30 @@
 
 namespace pixie::decision_tree::detail {
 
-// Both builders require a tree, not a DAG. Check reachability iteratively
-// before any narrowing or writes to the caller's permutation.
-template <class Feature, class T>
-std::size_t Validate(std::span<const NumericSplit<T>> splits,
-                     std::span<std::uint32_t> ids) {
+// Builders use nonnegative split indices and complemented leaf IDs.
+template <class T>
+struct NumericSplit {
+  std::uint32_t feature;
+  T threshold;
+  std::int32_t left;
+  std::int32_t right;
+  bool strict = false;
+  bool nan_right = false;
+  bool category_nan_left = false;
+};
+
+template <class T>
+struct MixedSplit {
+  NumericSplit<T> split;
+  std::vector<std::uint32_t> categories;  // Empty for numerical splits.
+};
+
+// Require a tree, not a DAG. Walk iteratively to handle deep spines.
+template <class T>
+std::size_t Validate(std::span<const NumericSplit<T>> splits) {
   const auto n = splits.size();
-  if (n > std::numeric_limits<std::int32_t>::max() ||
-      (!ids.empty() && ids.size() != n + 1)) {
-    throw std::invalid_argument("Invalid split count or leaf map size");
+  if (n > std::numeric_limits<std::int32_t>::max()) {
+    throw std::invalid_argument("Invalid split count");
   }
   if (!n) {
     return 0;
@@ -44,8 +59,7 @@ std::size_t Validate(std::span<const NumericSplit<T>> splits,
     visited[i] = true;
     ++count;
     const auto& s = splits[i];
-    if (s.feature > std::numeric_limits<Feature>::max() ||
-        s.feature == std::numeric_limits<std::size_t>::max() ||
+    if (s.feature == std::numeric_limits<std::size_t>::max() ||
         std::isnan(s.threshold)) {
       throw std::invalid_argument("Invalid feature index or NaN threshold");
     }

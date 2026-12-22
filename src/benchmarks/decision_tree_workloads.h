@@ -12,7 +12,7 @@
 #include <utility>
 #include <vector>
 
-#include "pixie/decision_tree/categorical.h"
+#include "pixie/decision_tree/implementations.h"
 
 namespace pixie::decision_tree::workloads {
 
@@ -61,7 +61,7 @@ void Generate(const Profile& p, Fixture& data) {
     }
     return 4u << (f % 7);
   };
-  // Keep the small reference profiles eligible for byte-bitmap scorers.
+  // Use sparse category IDs in some columns of larger profiles.
   auto stride = [&](unsigned f) {
     return p.leaves > 32 && f % 3 == 0 ? 37u : 1u;
   };
@@ -164,9 +164,9 @@ void Generate(const Profile& p, Fixture& data) {
           cut = std::clamp(cut, std::min(a, b), std::max(a, b));
         }
         const auto id = static_cast<std::int32_t>(tree.size());
-        MixedSplit<T> node{{f, cut, *link, ~(id + 1), !gate && rng() % 4 == 0,
-                            bool(rng() % 2)},
-                           {}};
+        detail::MixedSplit<T> node{{f, cut, *link, ~(id + 1),
+                                    !gate && rng() % 4 == 0, bool(rng() % 2)},
+                                   {}};
         const auto& s = node.split;
         const unsigned size = domain(f);
         const unsigned length = size ? 1 + rng() % (size - 1) : 0;

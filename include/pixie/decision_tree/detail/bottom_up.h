@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -17,18 +18,22 @@
 #include <immintrin.h>
 #endif
 
-#include "pixie/decision_tree/categorical.h"
+#include <limits>
+
+#include "pixie/decision_tree/detail/cohort.h"
 #include "pixie/decision_tree/detail/validate.h"
 
-namespace pixie::decision_tree {
+namespace pixie::decision_tree::detail {
 
 template <class T>
 class PackedBottomForest;
 
-/// Experimental mixed forest. Each postorder instruction selects between two
+/// Each postorder instruction selects between two
 /// earlier vectors of leaf IDs across samples. The instruction stream uses 90
 /// bytes per 15 splits for either precision. Separate buffers hold feature
-/// cuts, shared immutable bitmaps and 32 double payload slots per tree.
+/// cuts, category dictionaries, shared bitmaps and 32 double payload slots
+/// per tree. If any column exceeds 512 bins after category remapping, the
+/// program compares numeric byte planes and probes category bitmap tries.
 template <class T>
 class BottomUpForest {
   friend class PackedBottomForest<T>;
@@ -38,10 +43,11 @@ class BottomUpForest {
   static constexpr unsigned kColumns = 64;
   static constexpr unsigned kLeaves = 32;
 
-  struct Column {
-    std::uint32_t source;
-    unsigned extent;
-    std::vector<Cut> cuts;
+  struct Column : detail::cohort::Column<T> {
+    using detail::cohort::Column<T>::cuts;
+    using detail::cohort::Column<T>::ids;
+    unsigned extent = 0;
+    unsigned plane = 0;
     bool nan_bin = false;
 
     unsigned rank(T x) const {
@@ -49,6 +55,10 @@ class BottomUpForest {
         // Truncate only after checking the range. (-1, 0) maps to ID 0.
         if (nan_bin && std::isnan(x)) {
           return extent - 1;
+        }
+        if (!ids.empty()) {
+          const auto key = this->encode(x);
+          return key ? key - 1 : 512;
         }
         return x > T(-1) && x < T(extent - nan_bin) ? unsigned(x) : 512;
       }
@@ -63,9 +73,12 @@ class BottomUpForest {
   };
 
   struct Op {
+    // Flat programs store a bitmap byte offset. Hierarchical programs store
+    // a bitmap root or cut index and use bit 6 of column for numeric NaN-right.
     Byte left, right, column, high;
     std::uint16_t low;
     unsigned offset() const { return (unsigned(high) << 16) | low; }
+    unsigned index() const { return column & (kColumns - 1); }
   };
   static_assert(sizeof(Op) == 6);
 
@@ -78,17 +91,19 @@ class BottomUpForest {
   std::vector<Tree> trees_;
   std::vector<Op> ops_;
   std::vector<Byte> pool_;
+  std::vector<detail::cohort::Bitmap> maps_;
   std::size_t width_ = 0;
   bool wide_ = false;
+  bool hierarchical_ = false;
 
  public:
   /// Copies trees and their payloads in original leaf ID order. An empty tree
   /// has one payload. Throws invalid_argument for invalid NumericSplit
   /// topology, mismatched sizes, UINT32_MAX features or NaN numerical
   /// thresholds. Throws length_error above 32 leaves per tree, 64 (source,
-  /// kind) pairs, category ID 511, 510 distinct (threshold, strict) pairs per
-  /// source or 16 MiB of bitmap data. Categorical thresholds and flags are
-  /// ignored.
+  /// kind) pairs or 24-bit offsets (flat bitmap bytes, hierarchical bitmap
+  /// roots or numeric cut indices). Categories accept all uint32 IDs. Only
+  /// category_nan_left affects routing of NaNs at categorical splits.
   BottomUpForest(std::span<const std::vector<MixedSplit<T>>> trees,
                  std::span<const std::vector<double>> leaf_values) {
     if (trees.size() != leaf_values.size()) {
@@ -118,49 +133,59 @@ class BottomUpForest {
           if (columns_.size() == kColumns) {
             throw std::length_error("Too many feature columns");
           }
-          columns_.push_back({s.feature, 0, {}});
+          columns_.emplace_back().source = s.feature;
         }
         auto& col = columns_[it->second];
         if (ids.empty()) {
           col.cuts.emplace_back(s.threshold, !s.strict);
         } else {
           splits[j].threshold = 0;
-          const auto last = *std::max_element(ids.begin(), ids.end());
-          if (last >= 512) {
-            throw std::length_error("Category ID exceeds bitmap");
-          }
-          col.extent = std::max(col.extent, unsigned(last) + 1);
+          col.ids.insert(col.ids.end(), ids.begin(), ids.end());
           col.nan_bin |= s.category_nan_left;
         }
       }
-      width_ = std::max(width_, detail::Validate<std::uint32_t, T>(
-                                    {splits, tree.size()}, {}));
+      width_ = std::max(width_, Validate<T>({splits, tree.size()}));
       auto& compiled = trees_.emplace_back();
       compiled.count = tree.size();
       std::copy(leaf_values[i].begin(), leaf_values[i].end(), compiled.values);
       total += tree.size();
     }
+    unsigned planes = 0;
     for (auto& col : columns_) {
-      auto& cuts = col.cuts;
-      if (!cuts.empty()) {
-        std::sort(cuts.begin(), cuts.end());
-        cuts.erase(std::unique(cuts.begin(), cuts.end()), cuts.end());
-        if (cuts.size() > 510) {
-          throw std::length_error("Too many numerical cuts");
+      col.prepare();
+      if (col.cuts.size() > (1u << 24)) {
+        throw std::length_error("Cut index exceeds 24 bits");
+      }
+      if (col.cuts.empty()) {
+        // Hierarchical ranks reserve zero for unknown and N+1 for NaN.
+        col.digits = (std::bit_width(col.ids.size() + col.nan_bin) + 7) / 8;
+        hierarchical_ |= col.ids.size() + col.nan_bin > 512;
+      } else {
+        hierarchical_ |= col.cuts.size() > 510;
+      }
+      col.plane = planes;
+      planes += col.digits;
+    }
+    if (!hierarchical_) {
+      for (auto& col : columns_) {
+        if (!col.cuts.empty()) {
+          col.extent = col.cuts.size() + 2;
+        } else if (col.ids.back() < 512u - col.nan_bin) {
+          // Keep direct indexing whenever the raw IDs and NaN fit.
+          col.extent = col.ids.back() + 1 + col.nan_bin;
+          std::vector<std::uint32_t>().swap(col.ids);
+        } else {
+          col.extent = col.ids.size() + col.nan_bin;
         }
-        cuts.shrink_to_fit();
-        col.extent = cuts.size() + 2;  // one more interval than cuts, plus NaN
+        wide_ |= col.extent > 32;
       }
-      if (col.nan_bin && ++col.extent > 512) {
-        throw std::length_error("Category NaN bin exceeds bitmap");
-      }
-      wide_ |= col.extent > 32;
     }
 
     // Narrow bitmaps broadcast a word. Wide bitmaps need only the bytes
     // addressable by this column, plus one final guard for 64-byte loads.
     using Bitmap = std::array<Byte, 64>;
     std::map<std::pair<unsigned, Bitmap>, unsigned> offsets;
+    std::map<std::pair<unsigned, std::vector<std::uint64_t>>, unsigned> roots;
     ops_.reserve(total);
     for (const auto& tree : trees) {
       const auto base = ops_.size();
@@ -173,21 +198,55 @@ class BottomUpForest {
         const Byte right = self(self, s.right);
         const Byte index = indices.at({s.feature, ids.empty()});
         const auto& col = columns_[index];
+        auto append = [&](Byte column, unsigned offset) -> Byte {
+          ops_.push_back(
+              {left, right, column, Byte(offset >> 16), std::uint16_t(offset)});
+          return kLeaves + ops_.size() - base - 1;
+        };
+        const auto cut = [&] {
+          return std::lower_bound(col.cuts.begin(), col.cuts.end(),
+                                  Cut{s.threshold, !s.strict}) -
+                 col.cuts.begin();
+        };
+        if (hierarchical_) {
+          if (ids.empty()) {
+            return append(index | (s.nan_right ? kColumns : 0), cut());
+          }
+          std::vector<std::uint64_t> keys;
+          keys.reserve(ids.size() + s.category_nan_left);
+          for (auto id : ids) {
+            keys.push_back(col.category(id));
+          }
+          std::sort(keys.begin(), keys.end());
+          keys.erase(std::unique(keys.begin(), keys.end()), keys.end());
+          if (s.category_nan_left) {
+            keys.push_back(col.ids.size() + 1);
+          }
+          auto [it, fresh] =
+              roots.try_emplace({col.digits, std::move(keys)}, maps_.size());
+          if (fresh) {
+            if (maps_.size() >= (1u << 24)) {
+              throw std::length_error("Bitmap root exceeds 24 bits");
+            }
+            maps_.emplace_back();
+            detail::cohort::BuildBitmap(maps_, it->second, it->first.second,
+                                        8 * (col.digits - 1));
+          }
+          return append(index, it->second);
+        }
         Bitmap bits{};
         auto set = [&](unsigned id) { bits[id / 8] |= 1u << (id % 8); };
         if (ids.empty()) {
-          const auto& cuts = col.cuts;
-          const auto end = std::lower_bound(cuts.begin(), cuts.end(),
-                                            Cut{s.threshold, !s.strict});
-          for (auto it = cuts.begin(); it <= end; ++it) {
-            set(it - cuts.begin());
+          const unsigned end = cut();
+          for (unsigned i = 0; i <= end; ++i) {
+            set(i);
           }
           if (!s.nan_right) {
             set(col.extent - 1);
           }
         } else {
           for (auto id : ids) {
-            set(id);
+            set(col.ids.empty() ? id : col.category(id) - 1);
           }
           if (s.category_nan_left) {
             set(col.extent - 1);
@@ -201,10 +260,7 @@ class BottomUpForest {
           }
           pool_.insert(pool_.end(), bits.begin(), bits.begin() + bytes);
         }
-        const auto offset = it->second;
-        ops_.push_back(
-            {left, right, index, Byte(offset >> 16), std::uint16_t(offset)});
-        return kLeaves + ops_.size() - base - 1;
+        return append(index, it->second);
       };
       if (!tree.empty()) {
         emit(emit, 0);
@@ -214,16 +270,19 @@ class BottomUpForest {
       pool_.resize(pool_.size() + 63);
     }
     pool_.shrink_to_fit();
+    maps_.shrink_to_fit();
   }
 
   /// Owned buffer capacity, including cut tables, bitmap pool and guard,
   /// instructions, per-tree counts, padding and copied double leaf values.
   [[nodiscard]] std::size_t size_bytes() const noexcept {
     auto bytes = columns_.capacity() * sizeof(Column) + pool_.capacity() +
+                 maps_.capacity() * sizeof(detail::cohort::Bitmap) +
                  trees_.capacity() * sizeof(Tree) +
                  ops_.capacity() * sizeof(Op);
     for (const auto& col : columns_) {
       bytes += col.cuts.capacity() * sizeof(Cut);
+      bytes += col.ids.capacity() * sizeof(std::uint32_t);
     }
     return bytes;
   }
@@ -233,6 +292,7 @@ class BottomUpForest {
   /// overlap and are not retained. Throws invalid_argument for missing
   /// features, incorrect input size or out.size() != count. No allocation.
   /// The wide AVX2 kernel uses about 96 KiB of stack for a 256-row block.
+  /// Hierarchical programs reserve 80 KiB of stack for digit planes.
   void evaluate(std::span<const T> rows,
                 std::size_t count,
                 std::size_t width,
@@ -245,6 +305,106 @@ class BottomUpForest {
     std::span<const Tree> trees;
     const Op* ops;
   };
+
+  // A uint32 category universe plus the unknown and NaN ranks needs at most
+  // five bytes. Numeric NaNs use the all-ones rank at the column's precision.
+  using Plane = detail::cohort::Plane;
+  using ExitIds = detail::cohort::ExitIds;
+  static constexpr unsigned kPlanes = 5 * kColumns;
+
+  detail::cohort::Predicate predicate(const Op& op) const {
+    const auto& col = columns_[op.index()];
+    return {col.plane, Byte(col.digits), col.cuts.empty(),
+            bool(op.column & kColumns), op.offset()};
+  }
+
+  void encode_planes(const T* rows,
+                     unsigned n,
+                     std::size_t width,
+                     Plane* bins) const {
+    for (const auto& col : columns_) {
+      for (unsigned i = 0; i < n; ++i) {
+        const T x = rows[i * width + col.source];
+        auto rank =
+            col.nan_bin && std::isnan(x) ? col.ids.size() + 1 : col.encode(x);
+        for (unsigned d = col.digits; d; --d, rank >>= 8) {
+          bins[col.plane + d - 1][i] = Byte(rank);
+        }
+      }
+    }
+  }
+
+  unsigned select_scalar(const Op* ops,
+                         unsigned count,
+                         const Plane* bins) const {
+    unsigned id = count ? kLeaves + count - 1 : 0;
+    while (id >= kLeaves) {
+      const auto& op = ops[id - kLeaves];
+      id = predicate(op).right(bins, 0, maps_.data()) ? op.right : op.left;
+    }
+    return id;
+  }
+
+  template <class Score>
+  void hierarchical_blocks(std::span<const T> rows,
+                           std::size_t width,
+                           std::span<double> out,
+                           Score score) const {
+    constexpr unsigned lanes = detail::cohort::lanes;
+    Plane bins[kPlanes];
+    ExitIds slots[2 * kLeaves - 1];
+    for (unsigned i = 0; i < kLeaves; ++i) {
+      slots[i] = ExitIds::Broadcast(i);
+    }
+    for (std::size_t pos = 0; pos < out.size(); pos += lanes) {
+      const unsigned n = std::min<std::size_t>(lanes, out.size() - pos);
+      // Compare reads all lanes, including those outside the live mask.
+      if (n < lanes) {
+        const auto& last = columns_.back();
+        for (unsigned d = 0; d < last.plane + last.digits; ++d) {
+          std::fill_n(bins[d].begin() + n, lanes - n, 0);
+        }
+      }
+      encode_planes(rows.data() + pos * width, n, width, bins);
+      double tail[lanes]{};
+      auto* dst = n == lanes ? out.data() + pos : tail;
+      auto select = [&](const Op* ops, unsigned count, std::uint64_t live) {
+        for (unsigned i = 0; i < count; ++i) {
+          const auto& op = ops[i];
+          const auto right =
+              predicate(op).rights(bins, nullptr, 0, n, live, maps_.data());
+          slots[kLeaves + i] =
+              ExitIds::Blend(right, slots[op.left], slots[op.right]);
+        }
+        return slots[count ? kLeaves + count - 1 : 0];
+      };
+      score(select, dst, UINT64_MAX >> (64 - n));
+      if (n < lanes) {
+        std::copy_n(tail, n, out.data() + pos);
+      }
+    }
+  }
+
+  template <bool Masked>
+  static void accumulate(ExitIds exits,
+                         const double* values,
+                         double* dst,
+                         std::uint64_t active) {
+#if defined(__AVX512BW__)
+    const __m512d table[] = {
+        _mm512_loadu_pd(values), _mm512_loadu_pd(values + 8),
+        _mm512_loadu_pd(values + 16), _mm512_loadu_pd(values + 24)};
+    add<0, Masked>(exits.ids, table, dst, active);
+#elif defined(__AVX2__)
+    add256<Masked>(exits.ids, values, dst, active);
+#else
+    while (active) {
+      const auto i = std::countr_zero(active);
+      dst[i] += values[exits.ids[i]];
+      active &= active - 1;
+    }
+#endif
+  }
 
   void encode_row(std::span<const T> row, unsigned* ranks) const {
     for (std::size_t j = 0; j < columns_.size(); ++j) {
@@ -280,6 +440,18 @@ class BottomUpForest {
     }
     std::fill(out.begin(), out.end(), 0.0);
     if (program.trees.empty()) {
+      return;
+    }
+    if (hierarchical_) {
+      hierarchical_blocks(rows, width, out,
+                          [&](auto select, double* dst, std::uint64_t live) {
+                            auto op = program.ops;
+                            for (const auto& tree : program.trees) {
+                              accumulate<false>(select(op, tree.count, live),
+                                                tree.values, dst, live);
+                              op += tree.count;
+                            }
+                          });
       return;
     }
     std::size_t pos = 0;
@@ -379,7 +551,7 @@ class BottomUpForest {
                                std::size_t width,
                                unsigned lanes) {
     __m256i a, b;
-    if (lanes == 32 && col.cuts.size() <= 32) {
+    if (lanes == 32 && col.ids.empty() && col.cuts.size() <= 32) {
       a = ranks16(col, x, width);
       b = ranks16(col, x + 16 * width, width);
     } else {
@@ -750,4 +922,4 @@ class BottomUpForest {
   }
 #endif
 };
-}  // namespace pixie::decision_tree
+}  // namespace pixie::decision_tree::detail

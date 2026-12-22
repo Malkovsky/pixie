@@ -6,8 +6,8 @@
 #include "pixie/decision_tree/detail/compact_forest.h"
 #include "pixie/decision_tree/detail/compensation.h"
 #include "pixie/decision_tree/detail/forest_io.h"
-#include "pixie/decision_tree/packed_bottom.h"
-#include "pixie/decision_tree/path_mask.h"
+#include "pixie/decision_tree/detail/packed_bottom.h"
+#include "pixie/decision_tree/detail/path_mask.h"
 
 namespace pixie::decision_tree {
 
@@ -21,8 +21,8 @@ class DecisionForest final
                 std::is_same_v<FloatType, double>);
   friend class DecisionForestBase<DecisionForest, FloatType>;
   friend class SerializationBase<DecisionForest>;
-  std::optional<PackedBottomForest<FloatType>> packed_;
-  std::optional<PathMaskForest> path_;
+  std::optional<detail::PackedBottomForest<FloatType>> packed_;
+  std::optional<detail::PathMaskForest> path_;
   std::optional<detail::CompactForest<FloatType>> compact_;
   std::vector<double> bias_;
   std::size_t width_, count_, leaves_ = 0;
@@ -32,18 +32,20 @@ class DecisionForest final
   /// Borrows descriptors through construction. Finite category inputs in
   /// (-1,2^32) truncate toward zero; NaNs follow the split's missing direction.
   /// Throws invalid_argument for malformed topology, predicates or dimensions.
-  explicit DecisionForest(std::span<const Tree<FloatType>> trees,
-                          ForestOptions options = {})
-      : width_(options.feature_count),
-        count_(trees.size()),
-        scale_(options.scale) {
-    if (!options.output_count ||
-        (!options.bias.empty() &&
-         options.bias.size() != options.output_count)) {
+  /// Bias is copied. Pass Optimization to deserialize(reader, optimization) to
+  /// choose the index policy independently of the serialized model.
+  explicit DecisionForest(ForestDescriptor<FloatType> model,
+                          Optimization optimization = Optimization::Balanced)
+      : width_(model.feature_count),
+        count_(model.trees.size()),
+        scale_(model.scale) {
+    const auto trees = model.trees;
+    if (!model.output_count ||
+        (!model.bias.empty() && model.bias.size() != model.output_count)) {
       throw std::invalid_argument("Invalid bias or output count");
     }
-    bias_.resize(options.output_count);
-    std::copy(options.bias.begin(), options.bias.end(), bias_.begin());
+    bias_.resize(model.output_count);
+    std::copy(model.bias.begin(), model.bias.end(), bias_.begin());
     std::size_t largest = 0;
     for (const auto& tree : trees) {
       const auto count = tree.output_count;
@@ -63,11 +65,11 @@ class DecisionForest final
         width_ = std::max(width_, std::size_t(s.feature) + 1);
       }
     }
-    if (options.feature_count && width_ > options.feature_count) {
+    if (model.feature_count && width_ > model.feature_count) {
       throw std::invalid_argument("Insufficient feature count");
     }
-    if (options.output_count == 1 && largest) {
-      compile(trees, largest);
+    if (model.output_count == 1 && largest) {
+      compile(trees, optimization == Optimization::Balanced && largest < 32);
     }
     if (!packed_) {
       compact_.emplace(trees);
@@ -75,8 +77,8 @@ class DecisionForest final
   }
 
  private:
-  void compile(std::span<const Tree<FloatType>> trees, std::size_t largest) {
-    std::vector<std::vector<MixedSplit<FloatType>>> nodes(count_);
+  void compile(std::span<const Tree<FloatType>> trees, bool build_path_index) {
+    std::vector<std::vector<detail::MixedSplit<FloatType>>> nodes(count_);
     std::vector<std::vector<double>> values(count_);
     for (std::size_t i = 0; i < count_; ++i) {
       const auto& tree = trees[i];
@@ -108,9 +110,10 @@ class DecisionForest final
       return;
     }  // Wider domains use flat instructions.
     if constexpr (std::is_same_v<FloatType, double>) {
-      if (largest < 32) {
+      if (build_path_index) {
         try {
-          path_.emplace(nodes, values);
+          // Bound the optional dense bin-by-tree index for wide domains.
+          path_.emplace(nodes, values, 16u << 20);
         } catch (
             const std::length_error&) { /* Packed also handles short batches. */
         }
@@ -177,8 +180,8 @@ class DecisionForest final
                     std::size_t rows,
                     std::size_t columns,
                     std::span<double> out,
-                    PredictionOptions options) const {
-    bool accurate = options.accumulation == Accumulation::Accurate;
+                    Accumulation accumulation) const {
+    const bool accurate = accumulation == Accumulation::Accurate;
     if (compact_) {
       compact_->evaluate(input, rows, columns, out, bias_.size(), false,
                          accurate);
@@ -213,8 +216,8 @@ class DecisionForest final
   }
   void serialize_impl(BinaryWriter& writer) const {
     auto write = [&](std::span<const Tree<FloatType>> trees) {
-      detail::WriteForest<FloatType>(writer, trees,
-                                     {width_, bias_.size(), bias_, scale_});
+      detail::WriteForest<FloatType>(
+          writer, {trees, width_, bias_.size(), bias_, scale_});
     };
     if (compact_) {
       return compact_->with_views(write);
@@ -236,8 +239,10 @@ class DecisionForest final
     }
     write(views);
   }
-  static DecisionForest deserialize_impl(BinaryReader& reader) {
-    return detail::ReadForest<FloatType, DecisionForest>(reader);
+  static DecisionForest deserialize_impl(
+      BinaryReader& reader,
+      Optimization optimization = Optimization::Balanced) {
+    return detail::ReadForest<FloatType, DecisionForest>(reader, optimization);
   }
 };
 }  // namespace pixie::decision_tree

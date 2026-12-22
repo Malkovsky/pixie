@@ -15,16 +15,16 @@
 #include <immintrin.h>
 #endif
 
-#include "pixie/decision_tree/categorical.h"
+#include <limits>
+
 #include "pixie/decision_tree/detail/validate.h"
 
-namespace pixie::decision_tree {
+namespace pixie::decision_tree::detail {
 
 /// Single-row scoring for mixed trees with at most 32 leaves. Each feature
 /// bin stores one exclusion mask per tree. This favors forests that reuse
 /// thresholds and category IDs across trees.
 class PathMaskForest {
-  friend class PackedPathForest;
   using Mask = std::uint32_t;
   struct Rule {
     std::size_t tree;
@@ -39,10 +39,8 @@ class PathMaskForest {
     std::uint32_t feature;
     bool has_nan_right = false;
     std::size_t nan_bin = 0;
-#if defined(__AVX2__) && !defined(__AVX512F__)
     // Nonzero when categories maps IDs directly to one-based bins.
     std::uint16_t other_bin = 0;
-#endif
     std::vector<Cut> cuts;
     std::vector<std::uint32_t> categories;
     std::vector<Mask> masks;
@@ -54,13 +52,11 @@ class PathMaskForest {
           return nan_bin;
         }
         // Truncation maps (-1, 0) to category zero. Check before casting.
-#if defined(__AVX2__) && !defined(__AVX512F__)
         if (other_bin) {
           return x > -1 && x < static_cast<double>(categories.size())
                      ? categories[static_cast<std::uint32_t>(x)]
                      : other_bin;
         }
-#endif
         if (x > -1 && x < 0x1p32) {
           const auto id = static_cast<std::uint32_t>(x);
           auto it = std::lower_bound(categories.begin(), categories.end(), id);
@@ -109,8 +105,10 @@ class PathMaskForest {
   /// empty tree has one value. Throws invalid_argument for malformed trees,
   /// mismatched value counts, UINT32_MAX features or NaN numeric thresholds.
   /// Throws length_error for more than 31 splits or an oversized bin table.
+  /// mask_bytes bounds the combined exclusion arrays, excluding dictionaries.
   PathMaskForest(std::span<const std::vector<MixedSplit<double>>> trees,
-                 std::span<const std::vector<double>> leaf_values) {
+                 std::span<const std::vector<double>> leaf_values,
+                 std::size_t mask_bytes = SIZE_MAX) {
     if (trees.size() != leaf_values.size()) {
       throw std::invalid_argument("Mismatched tree and value counts");
     }
@@ -141,8 +139,7 @@ class PathMaskForest {
           s.threshold = 0;
         }
       }
-      width_ =
-          std::max(width_, detail::Validate<std::uint32_t, double>(splits, {}));
+      width_ = std::max(width_, Validate<double>(splits));
       offsets_.push_back(values_.size());
       auto visit = [&](auto& self, std::int32_t i) -> Mask {
         if (i < 0) {
@@ -159,12 +156,13 @@ class PathMaskForest {
       visit(visit, tree.empty() ? -1 : 0);
     }
 
-    tables_ = build_tables(groups, count);
+    tables_ = build_tables(groups, count, mask_bytes);
   }
 
  private:
   static std::vector<Table> build_tables(const Groups& groups,
-                                         std::size_t count) {
+                                         std::size_t count,
+                                         std::size_t mask_bytes = SIZE_MAX) {
     std::vector<Table> tables;
     tables.reserve(groups.size());
     for (const auto& [key, rules] : groups) {
@@ -198,9 +196,11 @@ class PathMaskForest {
       }
       const auto bins = categorical ? ids.size() + 1 + (table.nan_bin != 0)
                                     : cuts.size() + table.has_nan_right;
-      if (bins > table.masks.max_size() / count) {
+      if (bins > table.masks.max_size() / count ||
+          bins > mask_bytes / sizeof(Mask) / count) {
         throw std::length_error("Path mask table too large");
       }
+      mask_bytes -= bins * count * sizeof(Mask);
       table.masks.resize(bins * count);
       for (auto [t, left, node] : rules) {
         auto* masks = table.masks.data() + t;
@@ -226,7 +226,6 @@ class PathMaskForest {
           }
         }
       }
-#if defined(__AVX2__) && !defined(__AVX512F__)
       // Keep the sorted IDs for sparse domains. Bound the direct map to
       // twice the ID storage without expanding the per-tree masks.
       if (categorical && ids.size() < UINT16_MAX &&
@@ -238,7 +237,6 @@ class PathMaskForest {
         }
         ids.swap(direct);
       }
-#endif
       // Crossing a cut rules out its left subtree for every higher bin.
       for (std::size_t i = 1; i < cuts.size(); ++i) {
         exclude(table.masks.data() + i * count,
@@ -350,4 +348,4 @@ class PathMaskForest {
   }
 };
 
-}  // namespace pixie::decision_tree
+}  // namespace pixie::decision_tree::detail

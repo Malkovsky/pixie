@@ -18,24 +18,23 @@ inline constexpr auto kForestTag = pixie::detail::artifact_tag("PXFOREST");
 
 /// Write one forest in source order, independent of its execution layout.
 template <class FloatType>
-void WriteForest(BinaryWriter& writer,
-                 std::span<const Tree<FloatType>> trees,
-                 ForestOptions options) {
+void WriteForest(BinaryWriter& writer, ForestDescriptor<FloatType> model) {
+  const auto trees = model.trees;
   static_assert(std::is_same_v<FloatType, float> ||
                 std::is_same_v<FloatType, double>);
-  if (!options.output_count ||
-      (!options.bias.empty() && options.bias.size() != options.output_count)) {
+  if (!model.output_count ||
+      (!model.bias.empty() && model.bias.size() != model.output_count)) {
     throw std::invalid_argument("Invalid forest output dimensions");
   }
   const auto begin = pixie::detail::begin_frame(writer, kForestTag);
   writer.write_u8(sizeof(FloatType));
-  writer.write_size(options.feature_count);
-  writer.write_size(options.output_count);
-  writer.write_u64(std::bit_cast<std::uint64_t>(options.scale));
+  writer.write_size(model.feature_count);
+  writer.write_size(model.output_count);
+  writer.write_u64(std::bit_cast<std::uint64_t>(model.scale));
   // A dense bias bounds the restored output dimension by the payload size.
-  for (std::size_t i = 0; i < options.output_count; ++i) {
-    writer.write_u64(std::bit_cast<std::uint64_t>(
-        options.bias.empty() ? 0.0 : options.bias[i]));
+  for (std::size_t i = 0; i < model.output_count; ++i) {
+    writer.write_u64(
+        std::bit_cast<std::uint64_t>(model.bias.empty() ? 0.0 : model.bias[i]));
   }
 
   // Emit backing arrays before their users. Each span consumes the next
@@ -96,7 +95,7 @@ void WriteForest(BinaryWriter& writer,
 /// Restore one frame. Forest validates and owns the model before the temporary
 /// descriptor storage expires. The caller's cursor advances only on success.
 template <class FloatType, class Forest>
-Forest ReadForest(BinaryReader& reader) {
+Forest ReadForest(BinaryReader& reader, Optimization optimization) {
   static_assert(std::is_same_v<FloatType, float> ||
                 std::is_same_v<FloatType, double>);
   auto candidate = reader;
@@ -124,18 +123,18 @@ Forest ReadForest(BinaryReader& reader) {
     return result;
   };
 
-  ForestOptions options;
-  options.feature_count = input.read_size();
-  options.output_count = count(8);
-  options.scale = std::bit_cast<double>(input.read_u64());
-  if (!options.output_count) {
+  ForestDescriptor<FloatType> model;
+  model.feature_count = input.read_size();
+  model.output_count = count(8);
+  model.scale = std::bit_cast<double>(input.read_u64());
+  if (!model.output_count) {
     throw SerializationError("Forest has no outputs", input.byte_offset());
   }
-  std::vector<double> bias(options.output_count);
+  std::vector<double> bias(model.output_count);
   for (auto& value : bias) {
     value = std::bit_cast<double>(input.read_u64());
   }
-  options.bias = bias;
+  model.bias = bias;
 
   std::vector<std::uint32_t> categories(count(4));
   for (auto& category : categories) {
@@ -178,8 +177,8 @@ Forest ReadForest(BinaryReader& reader) {
     tree.output = input.read_u32();
     tree.output_count = input.read_u32();
     tree.weight = std::bit_cast<double>(input.read_u64());
-    if (!tree.output_count || tree.output >= options.output_count ||
-        tree.output_count > options.output_count - tree.output ||
+    if (!tree.output_count || tree.output >= model.output_count ||
+        tree.output_count > model.output_count - tree.output ||
         tree.leaves.size() % tree.output_count != 0 ||
         tree.leaves.size() / tree.output_count != tree.splits.size() + 1) {
       throw SerializationError("Invalid forest tree dimensions",
@@ -191,7 +190,8 @@ Forest ReadForest(BinaryReader& reader) {
     throw SerializationError("Unused forest data", input.byte_offset());
   }
   input.require_zero_padding(7);
-  Forest result(trees, options);
+  model.trees = trees;
+  Forest result(model, optimization);
   reader = candidate;
   return result;
 }

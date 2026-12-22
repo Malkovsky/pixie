@@ -14,12 +14,12 @@
 #include <immintrin.h>
 #endif
 
-#include "pixie/decision_tree/bottom_up.h"
-#include "pixie/decision_tree/detail/irregular.h"
+#include "pixie/decision_tree/detail/bottom_up.h"
+#include "pixie/decision_tree/detail/partition.h"
 
-namespace pixie::decision_tree {
+namespace pixie::decision_tree::detail {
 
-/// Experimental bottom-up scorer for connected tiles of up to 31 splits.
+/// Bottom-up scorer for connected tiles of up to 31 splits.
 /// Each six-byte instruction selects a byte exit ID across a group of rows.
 template <class T>
 class PackedBottomForest {
@@ -38,8 +38,7 @@ class PackedBottomForest {
   /// Compiles mixed splits and double payloads supplied in source leaf ID
   /// order. Throws invalid_argument for malformed trees, mismatched sizes,
   /// UINT32_MAX features or NaN numerical cuts. The BottomUpForest length_error
-  /// limits apply to columns, category IDs, cuts and bitmap bytes, but not tree
-  /// leaf counts.
+  /// limits apply to columns and 24-bit offsets, but not tree leaf counts.
   PackedBottomForest(std::span<const std::vector<MixedSplit<T>>> trees,
                      std::span<const std::vector<double>> values)
       : core_(compile(trees, values)) {}
@@ -85,15 +84,44 @@ class PackedBottomForest {
         };
         for (unsigned n = tree.count; n > 0; --n) {
           const auto& op = core_.ops_[tile.op + n - 1];
-          const auto& col = core_.columns_[op.column];
+          const auto& col = core_.columns_[op.index()];
           auto& [split, ids] = trees[i].emplace_back();
           split = {col.source, T{}, child(op.left), child(op.right)};
-          if (col.cuts.empty()) {
+          if (core_.hierarchical_) {
+            const auto pred = core_.predicate(op);
+            if (pred.categorical) {
+              // Children follow occupied bits in ascending order. Walking
+              // just those prefixes avoids scanning the column per split.
+              auto visit = [&](auto&& self, std::size_t node, unsigned digits,
+                               std::uint64_t prefix) -> void {
+                const auto& map = core_.maps_[node];
+                auto child_node = map.base;
+                for (unsigned w = 0; w < 4; ++w) {
+                  for (auto bits = map.bits[w]; bits; bits &= bits - 1) {
+                    const auto key =
+                        (prefix << 8) | (64 * w + std::countr_zero(bits));
+                    if (digits > 1) {
+                      self(self, child_node++, digits - 1, key);
+                    } else if (key == col.ids.size() + 1) {
+                      split.category_nan_left = true;
+                    } else {
+                      ids.push_back(col.ids[key - 1]);
+                    }
+                  }
+                }
+              };
+              visit(visit, pred.key, pred.digits, 0);
+            } else {
+              split.threshold = col.cuts[pred.key].first;
+              split.strict = !col.cuts[pred.key].second;
+              split.nan_right = pred.nan_right;
+            }
+          } else if (col.cuts.empty()) {
             split.category_nan_left =
                 col.nan_bin && core_.matches(op, col.extent - 1);
             for (unsigned id = 0; id < col.extent - col.nan_bin; ++id) {
               if (core_.matches(op, id)) {
-                ids.push_back(id);
+                ids.push_back(col.ids.empty() ? id : col.ids[id]);
               }
             }
           } else {
@@ -119,6 +147,14 @@ class PackedBottomForest {
   void contributions(std::span<const T> row, std::span<double> out) const {
     if (row.size() < core_.width_ || out.size() != roots_.size()) {
       throw std::invalid_argument("Invalid packed contribution dimensions");
+    }
+    if (core_.hierarchical_) {
+      typename Core::Plane bins[Core::kPlanes];
+      core_.encode_planes(row.data(), 1, row.size(), bins);
+      for (std::size_t i = 0; i < roots_.size(); ++i) {
+        out[i] = payload(roots_[i], bins);
+      }
+      return;
     }
     unsigned ranks[Core::kColumns];
     core_.encode_row(row, ranks);
@@ -167,6 +203,46 @@ class PackedBottomForest {
       return;
     }
     const auto roots = std::span(roots_).subspan(first, last - first);
+    if (core_.hierarchical_) {
+      core_.hierarchical_blocks(
+          rows, width, out, [&](auto select, double* dst, std::uint64_t live) {
+            struct Group {
+              std::size_t tile;
+              std::uint64_t active;
+            };
+            Group stack[detail::cohort::lanes];
+            for (auto root : roots) {
+              unsigned top = 0;
+              stack[top++] = {root, live};
+              while (top) {
+                const auto [index, active] = stack[--top];
+                const auto& tile = tiles_[index];
+                const auto& tree = core_.trees_[index];
+                const auto ids =
+                    select(core_.ops_.data() + tile.op, tree.count, active);
+                auto terminal = active;
+                if (tile.children) {
+                  Byte exits[detail::cohort::lanes];
+                  std::memcpy(exits, &ids.ids, sizeof(exits));
+                  for (auto remaining = active; remaining;) {
+                    const auto id = exits[std::countr_zero(remaining)];
+                    const auto group = remaining & ids.matches(id);
+                    if (id < tile.children) {
+                      stack[top++] = {tile.first_child + id, group};
+                      terminal ^= group;
+                    }
+                    remaining ^= group;
+                  }
+                }
+                if (terminal) {
+                  Core::template accumulate<true>(ids, tree.values, dst,
+                                                  terminal);
+                }
+              }
+            }
+          });
+      return;
+    }
 #if defined(__AVX2__) || (defined(__AVX512BW__) && defined(__AVX512VBMI__))
     if (count >= 4) {
       if (core_.wide_) {
@@ -187,7 +263,8 @@ class PackedBottomForest {
   }
 
  private:
-  double payload(std::size_t index, const unsigned* ranks) const {
+  template <class Rank>
+  double payload(std::size_t index, const Rank* ranks) const {
     for (;;) {
       const auto& tile = tiles_[index];
       const auto& tree = core_.trees_[index];
@@ -242,8 +319,8 @@ class PackedBottomForest {
           splits.back().threshold = 0;
         }
       }
-      detail::Validate<std::uint32_t, T>(splits, {});
-      const auto [choices, count] = detail::partition_tiles<31, T>(splits, {});
+      Validate<T>(splits);
+      const auto [choices, count] = partition_tiles<31, T>(splits);
       std::vector<std::int32_t> pending{0};
       pending.reserve(count);
       for (std::size_t j = 0; j < pending.size(); ++j) {
@@ -386,4 +463,4 @@ class PackedBottomForest {
   }
 #endif
 };
-}  // namespace pixie::decision_tree
+}  // namespace pixie::decision_tree::detail

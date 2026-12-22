@@ -14,52 +14,6 @@
 
 namespace pixie::decision_tree {
 
-/// Numerical split on a zero-based feature. Left means <=, or < when strict.
-/// NaN inputs use nan_right instead. Children are split indices or ~leaf_id.
-/// Split 0 is the root. An empty table represents a single leaf. For n splits,
-/// every split and every leaf in [0,n] must occur exactly once in the tree.
-template <class FloatType>
-struct NumericSplit {
-  std::uint32_t feature;
-  FloatType threshold;
-  std::int32_t left;
-  std::int32_t right;
-  bool strict = false;
-  bool nan_right = false;
-  // Mixed predicates historically route nonmembers right. Only the compiled
-  // forest encoders distinguish a missing category from an unknown one.
-  bool category_nan_left = false;
-};
-
-/// Immutable numerical tree. Implementations own their representation, not
-/// leaf payloads. An optional construction output maps local IDs to input IDs.
-template <class Derived, class FloatType>
-class DecisionTreeBase {
- public:
-  using value_type = FloatType;
-
-  /// evaluate_impl(row) returns a local ID in [0,leaf_count()). It borrows
-  /// row only for this call and throws invalid_argument for a short dense row.
-  [[nodiscard]] std::uint32_t evaluate(std::span<const FloatType> row) const {
-    return static_cast<const Derived&>(*this).evaluate_impl(row);
-  }
-
-  /// leaf_count_impl() returns the number of leaves, including a constant root.
-  [[nodiscard]] std::size_t leaf_count() const noexcept {
-    return static_cast<const Derived&>(*this).leaf_count_impl();
-  }
-
-  /// size_bytes_impl() reports owned buffer capacity, excluding the object,
-  /// allocator overhead, temporary construction storage and caller payloads.
-  [[nodiscard]] std::size_t size_bytes() const noexcept {
-    return static_cast<const Derived&>(*this).size_bytes_impl();
-  }
-
- protected:
-  DecisionTreeBase() = default;
-  ~DecisionTreeBase() = default;
-};
-
 /// Predicate for taking the left child: strict less, inclusive less or set
 /// membership.
 enum class Comparison : std::uint8_t { Less, LessEqual, In };
@@ -110,23 +64,29 @@ struct Tree {
   double weight = 1;
 };
 
-/// Forest dimensions and score transformation. Zero feature_count infers the
-/// required width. output_count must be positive. Bias, borrowed through
-/// construction, is empty for zero bias or has one entry per output.
-struct ForestOptions {
+/// Model data borrowed only during construction, including all nested spans.
+/// Zero feature_count infers the required width. output_count must be positive.
+/// Bias is empty for zero bias or has one entry per output.
+template <class FloatType>
+struct ForestDescriptor {
+  std::span<const Tree<FloatType>> trees = {};
   std::size_t feature_count = 0;
   std::size_t output_count = 1;
   std::span<const double> bias = {};
   double scale = 1;
 };
 
+/// Construction and deserialization policy. Never serialized.
+enum class Optimization : std::uint8_t {
+  /// Allow an additional index for short batches on eligible models.
+  Balanced,
+  /// Skip the additional index to save memory. Single-row prediction still
+  /// works.
+  Throughput
+};
+
 /// Select fast summation or higher accuracy when combining tree scores.
 enum class Accumulation : std::uint8_t { Fast, Accurate };
-
-/// Per-call options for aggregate prediction.
-struct PredictionOptions {
-  Accumulation accumulation = Accumulation::Fast;
-};
 
 #if defined(__cpp_lib_mdspan) && __cpp_lib_mdspan >= 202207L
 namespace detail {
@@ -175,27 +135,28 @@ class DecisionForestBase {
 
   /// Predict one row via the batch overload. Throws invalid_argument if D is
   /// not one or the row has fewer than feature_count() elements.
-  [[nodiscard]] double predict(std::span<const FloatType> row,
-                               PredictionOptions options = {}) const {
+  [[nodiscard]] double predict(
+      std::span<const FloatType> row,
+      Accumulation accumulation = Accumulation::Fast) const {
     double result;
-    predict(row, 1, row.size(), {&result, 1}, options);
+    predict(row, 1, row.size(), {&result, 1}, accumulation);
     return result;
   }
 
-  /// predict_impl(input, rows, columns, output, options) receives exactly
+  /// predict_impl(input, rows, columns, output, accumulation) receives exactly
   /// [rows,columns] inputs with columns >= feature_count() and writes exactly
   /// [rows,D] scores: bias plus scale times the sum of weighted tree values.
   void predict(std::span<const FloatType> input,
                std::size_t rows,
                std::size_t columns,
                std::span<double> output,
-               PredictionOptions options = {}) const {
+               Accumulation accumulation = Accumulation::Fast) const {
     if (input.size() != input_size(rows, columns) ||
         output.size() != product(rows, output_count())) {
       throw std::invalid_argument("Invalid prediction buffer size");
     }
     static_cast<const Derived&>(*this).predict_impl(input, rows, columns,
-                                                    output, options);
+                                                    output, accumulation);
   }
 
   /// predict_per_tree_impl(input, rows, columns, output) takes the same input
@@ -228,8 +189,8 @@ class DecisionForestBase {
              X::rank() == 2 && (Y::rank() == 1 || Y::rank() == 2))
   void predict(std::mdspan<InputElement, X, L> input,
                std::mdspan<double, Y, R> output,
-               PredictionOptions options = {}) const {
-    predict_views<false>(input, output, options);
+               Accumulation accumulation = Accumulation::Fast) const {
+    predict_views<false>(input, output, accumulation);
   }
 
   /// As for flat predict_per_tree, with input [N,columns] and output [N,M,D]
@@ -286,7 +247,7 @@ class DecisionForestBase {
   template <bool PerTree, class Input, class Output>
   void predict_views(Input input,
                      Output output,
-                     PredictionOptions options) const {
+                     Accumulation accumulation) const {
     const std::size_t rows = input.extent(0);
     const std::size_t columns = input.extent(1);
     const auto inputs = input_size(rows, columns);
@@ -327,7 +288,7 @@ class DecisionForestBase {
     if constexpr (PerTree) {
       predict_per_tree({data, inputs}, rows, columns, result);
     } else {
-      predict({data, inputs}, rows, columns, result, options);
+      predict({data, inputs}, rows, columns, result, accumulation);
     }
 
     if (!scratch.empty()) {
