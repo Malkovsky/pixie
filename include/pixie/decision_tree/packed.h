@@ -111,7 +111,7 @@ class PackedTree : public DecisionTreeBase<PackedTree<T>, T> {
   /// IDs in local leaf order. Throws invalid_argument for malformed trees,
   /// NaN thresholds, wrong map size, features above 65535, or more than 256
   /// (float) or 65536 (double) leaves.
-  explicit PackedTree(std::span<const Split<T>> splits,
+  explicit PackedTree(std::span<const NumericSplit<T>> splits,
                       std::span<std::uint32_t> original_ids = {}) {
     if (splits.size() > std::numeric_limits<Offset>::max()) {
       throw std::invalid_argument("Too many leaves for packed tree");

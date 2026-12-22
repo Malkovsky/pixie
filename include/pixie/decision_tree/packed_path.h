@@ -88,7 +88,7 @@ class PackedPathForest {
       exits_.push_back({values.front(), 0});
       return;
     }
-    std::vector<Split<double>> splits;
+    std::vector<NumericSplit<double>> splits;
     splits.reserve(tree.size());
     for (const auto& [split, categories] : tree) {
       if (split.feature == UINT32_MAX) {

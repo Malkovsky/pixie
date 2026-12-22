@@ -27,7 +27,8 @@ class HorizontalForest {
  public:
   /// Copies trees in input order. Throws invalid_argument for malformed trees,
   /// NaN thresholds, or more than INT32_MAX splits across the forest.
-  explicit HorizontalForest(std::span<const std::vector<Split<T>>> trees) {
+  explicit HorizontalForest(
+      std::span<const std::vector<NumericSplit<T>>> trees) {
     roots_.reserve(trees.size());
     for (const auto& tree : trees) {
       if (tree.size() > std::numeric_limits<Node>::max() - splits_.size()) {
@@ -51,7 +52,7 @@ class HorizontalForest {
   /// Owned buffer capacity in bytes, excluding the object and caller scratch.
   [[nodiscard]] std::size_t size_bytes() const noexcept {
     return roots_.capacity() * sizeof(Node) +
-           splits_.capacity() * sizeof(Split<T>);
+           splits_.capacity() * sizeof(NumericSplit<T>);
   }
 
   /// Reusable workspace for one concurrent compact call.
@@ -140,7 +141,7 @@ class HorizontalForest {
  private:
   std::size_t width_ = 0;
   std::vector<Node> roots_;
-  std::vector<Split<T>> splits_;
+  std::vector<NumericSplit<T>> splits_;
 
   void check(std::span<const T> row, std::span<std::uint32_t> out) const {
     if (row.size() < width_ || out.size() != roots_.size()) {

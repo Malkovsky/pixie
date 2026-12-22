@@ -13,7 +13,7 @@ class ScalarTree : public DecisionTreeBase<ScalarTree<T>, T> {
   /// Copies splits. If nonempty, original_ids receives the identity
   /// permutation. Throws invalid_argument for malformed trees, NaN thresholds,
   /// more than INT32_MAX splits or a nonempty output of length other than n+1.
-  explicit ScalarTree(std::span<const Split<T>> splits,
+  explicit ScalarTree(std::span<const NumericSplit<T>> splits,
                       std::span<std::uint32_t> original_ids = {})
       : width_(detail::Validate<std::uint32_t>(splits, original_ids)),
         splits_(splits.begin(), splits.end()) {
@@ -23,7 +23,7 @@ class ScalarTree : public DecisionTreeBase<ScalarTree<T>, T> {
  private:
   friend class DecisionTreeBase<ScalarTree<T>, T>;
   std::size_t width_;
-  std::vector<Split<T>> splits_;
+  std::vector<NumericSplit<T>> splits_;
 
   std::uint32_t evaluate_impl(std::span<const T> row) const {
     if (row.size() < width_) {
@@ -46,7 +46,7 @@ class ScalarTree : public DecisionTreeBase<ScalarTree<T>, T> {
 
   std::size_t leaf_count_impl() const noexcept { return splits_.size() + 1; }
   std::size_t size_bytes_impl() const noexcept {
-    return splits_.capacity() * sizeof(Split<T>);
+    return splits_.capacity() * sizeof(NumericSplit<T>);
   }
 };
 

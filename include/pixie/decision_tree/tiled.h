@@ -45,7 +45,7 @@ class TiledTree : public DecisionTreeBase<TiledTree<T, Stride, Feature>, T> {
   /// receives n+1 source IDs in local leaf order. Throws invalid_argument for
   /// malformed trees, NaN thresholds, more than INT32_MAX splits, incorrect
   /// output size or feature indices that do not fit Feature.
-  explicit TiledTree(std::span<const Split<T>> splits,
+  explicit TiledTree(std::span<const NumericSplit<T>> splits,
                      std::span<std::uint32_t> original_ids = {})
       : TiledTree(splits, original_ids, {}, 256) {}
 
@@ -53,7 +53,7 @@ class TiledTree : public DecisionTreeBase<TiledTree<T, Stride, Feature>, T> {
   template <class, unsigned>
   friend class CategoricalForest;
   using Word = std::conditional_t<sizeof(T) == 4, std::uint32_t, std::uint64_t>;
-  TiledTree(std::span<const Split<T>> splits,
+  TiledTree(std::span<const NumericSplit<T>> splits,
             std::span<std::uint32_t> original_ids,
             std::span<const Word> predicates,
             unsigned first_category)

@@ -354,7 +354,7 @@ class CohortForest {
         throw std::length_error("Too many leaves");
       }
       leaves += values[i].size();
-      std::vector<Split<T>> splits;
+      std::vector<NumericSplit<T>> splits;
       for (auto& [s, ids] : trees[i]) {
         if (s.feature == UINT32_MAX) {
           throw std::invalid_argument("Invalid feature");
@@ -385,7 +385,7 @@ class CohortForest {
     for (auto& c : columns_) {
       c.prepare();
       if (!c.digits || c.digits > K || c.digits > sizeof(Mask)) {
-        throw std::length_error("Split exceeds tile or key capacity");
+        throw std::length_error("NumericSplit exceeds tile or key capacity");
       }
       if (c.digits > UINT32_MAX - planes_) {
         throw std::length_error("Too many digit planes");

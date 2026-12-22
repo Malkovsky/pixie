@@ -42,11 +42,15 @@ class BottomUpForest {
     std::uint32_t source;
     unsigned extent;
     std::vector<Cut> cuts;
+    bool nan_bin = false;
 
     unsigned rank(T x) const {
       if (cuts.empty()) {
         // Truncate only after checking the range. (-1, 0) maps to ID 0.
-        return x > T(-1) && x < T(extent) ? unsigned(x) : 512;
+        if (nan_bin && std::isnan(x)) {
+          return extent - 1;
+        }
+        return x > T(-1) && x < T(extent - nan_bin) ? unsigned(x) : 512;
       }
       if (std::isnan(x)) {
         return extent - 1;
@@ -79,11 +83,12 @@ class BottomUpForest {
 
  public:
   /// Copies trees and their payloads in original leaf ID order. An empty tree
-  /// has one payload. Throws invalid_argument for invalid Split topology,
-  /// mismatched sizes, UINT32_MAX features or NaN numerical thresholds.
-  /// Throws length_error above 32 leaves per tree, 64 (source, kind) pairs,
-  /// category ID 511, 510 distinct (threshold, strict) pairs per source or
-  /// 16 MiB of bitmap data. Categorical thresholds and flags are ignored.
+  /// has one payload. Throws invalid_argument for invalid NumericSplit
+  /// topology, mismatched sizes, UINT32_MAX features or NaN numerical
+  /// thresholds. Throws length_error above 32 leaves per tree, 64 (source,
+  /// kind) pairs, category ID 511, 510 distinct (threshold, strict) pairs per
+  /// source or 16 MiB of bitmap data. Categorical thresholds and flags are
+  /// ignored.
   BottomUpForest(std::span<const std::vector<MixedSplit<T>>> trees,
                  std::span<const std::vector<double>> leaf_values) {
     if (trees.size() != leaf_values.size()) {
@@ -100,7 +105,7 @@ class BottomUpForest {
       if (leaf_values[i].size() != tree.size() + 1) {
         throw std::invalid_argument("Wrong leaf value count");
       }
-      Split<T> splits[kLeaves];
+      NumericSplit<T> splits[kLeaves];
       for (std::size_t j = 0; j < tree.size(); ++j) {
         const auto& [s, ids] = tree[j];
         splits[j] = s;
@@ -125,6 +130,7 @@ class BottomUpForest {
             throw std::length_error("Category ID exceeds bitmap");
           }
           col.extent = std::max(col.extent, unsigned(last) + 1);
+          col.nan_bin |= s.category_nan_left;
         }
       }
       width_ = std::max(width_, detail::Validate<std::uint32_t, T>(
@@ -144,6 +150,9 @@ class BottomUpForest {
         }
         cuts.shrink_to_fit();
         col.extent = cuts.size() + 2;  // one more interval than cuts, plus NaN
+      }
+      if (col.nan_bin && ++col.extent > 512) {
+        throw std::length_error("Category NaN bin exceeds bitmap");
       }
       wide_ |= col.extent > 32;
     }
@@ -179,6 +188,9 @@ class BottomUpForest {
         } else {
           for (auto id : ids) {
             set(id);
+          }
+          if (s.category_nan_left) {
+            set(col.extent - 1);
           }
         }
         const unsigned bytes = wide_ ? (col.extent + 7) / 8 : 4;
@@ -225,54 +237,82 @@ class BottomUpForest {
                 std::size_t count,
                 std::size_t width,
                 std::span<double> out) const {
+    evaluate_program(rows, count, width, out, {trees_, ops_.data()});
+  }
+
+ private:
+  struct Program {
+    std::span<const Tree> trees;
+    const Op* ops;
+  };
+
+  void encode_row(std::span<const T> row, unsigned* ranks) const {
+    for (std::size_t j = 0; j < columns_.size(); ++j) {
+      const auto& col = columns_[j];
+      ranks[j] = col.rank(row[col.source]);
+    }
+  }
+
+  bool matches(const Op& op, unsigned rank) const {
+    return rank < 512 && (pool_[op.offset() + rank / 8] & (1u << (rank % 8)));
+  }
+
+  unsigned select_scalar(const Op* ops,
+                         unsigned count,
+                         const unsigned* ranks) const {
+    unsigned id = count ? kLeaves + count - 1 : 0;
+    while (id >= kLeaves) {
+      const auto& op = ops[id - kLeaves];
+      id = matches(op, ranks[op.column]) ? op.left : op.right;
+    }
+    return id;
+  }
+
+  void evaluate_program(std::span<const T> rows,
+                        std::size_t count,
+                        std::size_t width,
+                        std::span<double> out,
+                        Program program) const {
     if (width < width_ || out.size() != count ||
         (count && width > rows.size() / count) ||
         rows.size() != count * width) {
       throw std::invalid_argument("Invalid bottom-up batch dimensions");
     }
     std::fill(out.begin(), out.end(), 0.0);
+    if (program.trees.empty()) {
+      return;
+    }
     std::size_t pos = 0;
 #if defined(__AVX512BW__)
     if (!wide_) {
-      pos = vector_rows<false>(rows, width, out);
+      pos = vector_rows<false>(rows, width, out, program);
     }
 #if defined(__AVX512VBMI__)
     else {
-      pos = vector_rows<true>(rows, width, out);
+      pos = vector_rows<true>(rows, width, out, program);
     }
 #elif defined(__AVX2__)
     else {
-      pos = avx2_rows<true>(rows, width, out);
+      pos = avx2_rows<true>(rows, width, out, program);
     }
 #endif
 #elif defined(__AVX2__)
-    pos = wide_ ? avx2_rows<true>(rows, width, out)
-                : avx2_rows<false>(rows, width, out);
+    pos = wide_ ? avx2_rows<true>(rows, width, out, program)
+                : avx2_rows<false>(rows, width, out, program);
 #endif
     // Scalar traversal starts at the last instruction (the root).
     for (; pos < count; ++pos) {
       unsigned ranks[kColumns];
-      for (std::size_t j = 0; j < columns_.size(); ++j) {
-        const auto& col = columns_[j];
-        ranks[j] = col.rank(rows[pos * width + col.source]);
-      }
-      std::size_t base = 0;
-      for (const auto& tree : trees_) {
-        unsigned id = tree.count ? kLeaves + tree.count - 1 : 0;
-        while (id >= kLeaves) {
-          const auto& op = ops_[base + id - kLeaves];
-          const unsigned rank = ranks[op.column];
-          const bool left = rank < 512 && (pool_[op.offset() + rank / 8] &
-                                           (1u << (rank % 8)));
-          id = left ? op.left : op.right;
-        }
+      encode_row(rows.subspan(pos * width, width), ranks);
+      auto op = program.ops;
+      for (const auto& tree : program.trees) {
+        const unsigned id = select_scalar(op, tree.count, ranks);
         out[pos] += tree.values[id];
-        base += tree.count;
+        op += tree.count;
       }
     }
   }
 
- private:
 #if defined(__AVX2__) && (!defined(__AVX512BW__) || !defined(__AVX512VBMI__))
   static constexpr unsigned kMinRows256 = 8;
 
@@ -300,9 +340,14 @@ class BottomUpForest {
         const auto v = samples[j];
         const auto valid = _mm256_and_pd(
             _mm256_cmp_pd(v, _mm256_set1_pd(-1), _CMP_GT_OQ),
-            _mm256_cmp_pd(v, _mm256_set1_pd(col.extent), _CMP_LT_OQ));
-        r[j] = _mm256_cvttpd_epi32(
-            _mm256_blendv_pd(_mm256_set1_pd(512), v, valid));
+            _mm256_cmp_pd(v, _mm256_set1_pd(col.extent - col.nan_bin),
+                          _CMP_LT_OQ));
+        auto rank = _mm256_blendv_pd(_mm256_set1_pd(512), v, valid);
+        if (col.nan_bin) {
+          rank = _mm256_blendv_pd(rank, _mm256_set1_pd(col.extent - 1),
+                                  _mm256_cmp_pd(v, v, _CMP_UNORD_Q));
+        }
+        r[j] = _mm256_cvttpd_epi32(rank);
       }
     } else {
       __m256i count[4]{};
@@ -441,7 +486,8 @@ class BottomUpForest {
   template <bool Wide, unsigned groups>
   std::size_t avx2_blocks(std::span<const T> rows,
                           std::size_t width,
-                          std::span<double> out) const {
+                          std::span<double> out,
+                          Program program) const {
     constexpr unsigned block = groups * 32;
     Input256<Wide> input[kColumns][groups];
     __m256i slots[2 * kLeaves - 1][groups];
@@ -469,8 +515,8 @@ class BottomUpForest {
               lanes);
         }
       }
-      auto op = ops_.data();
-      for (const auto& tree : trees_) {
+      auto op = program.ops;
+      for (const auto& tree : program.trees) {
         select256<Wide, groups>(op, tree.count, input, slots);
         op += tree.count;
         const unsigned root = tree.count ? kLeaves + tree.count - 1 : 0;
@@ -489,18 +535,19 @@ class BottomUpForest {
   template <bool Wide>
   std::size_t avx2_rows(std::span<const T> rows,
                         std::size_t width,
-                        std::span<double> out) const {
+                        std::span<double> out,
+                        Program program) const {
     std::size_t pos = 0;
     if (out.size() >= 256) {
-      pos = avx2_blocks<Wide, 8>(rows, width, out);
+      pos = avx2_blocks<Wide, 8>(rows, width, out, program);
     }
     if (out.size() - pos >= 64) {
       pos += avx2_blocks<Wide, 2>(rows.subspan(pos * width), width,
-                                  out.subspan(pos));
+                                  out.subspan(pos), program);
     }
     if (out.size() - pos >= kMinRows256) {
       pos += avx2_blocks<Wide, 1>(rows.subspan(pos * width), width,
-                                  out.subspan(pos));
+                                  out.subspan(pos), program);
     }
     return pos;
   }
@@ -576,18 +623,19 @@ class BottomUpForest {
   template <bool Wide>
   std::size_t vector_rows(std::span<const T> rows,
                           std::size_t width,
-                          std::span<double> out) const {
+                          std::span<double> out,
+                          Program program) const {
     std::size_t pos = 0;
     if (out.size() >= 256) {
-      pos = blocks<Wide, 4>(rows, width, out);
+      pos = blocks<Wide, 4>(rows, width, out, program);
     }
     if (out.size() - pos >= 128) {
-      pos +=
-          blocks<Wide, 2>(rows.subspan(pos * width), width, out.subspan(pos));
+      pos += blocks<Wide, 2>(rows.subspan(pos * width), width, out.subspan(pos),
+                             program);
     }
     if (out.size() - pos >= 16) {
-      pos +=
-          blocks<Wide, 1>(rows.subspan(pos * width), width, out.subspan(pos));
+      pos += blocks<Wide, 1>(rows.subspan(pos * width), width, out.subspan(pos),
+                             program);
     }
     return pos;
   }
@@ -652,7 +700,8 @@ class BottomUpForest {
   template <bool Wide, unsigned groups>
   std::size_t blocks(std::span<const T> rows,
                      std::size_t width,
-                     std::span<double> out) const {
+                     std::span<double> out,
+                     Program program) const {
     constexpr unsigned block = groups * 64;
     Input input[kColumns][groups];
     __m512i slots[2 * kLeaves - 1][groups];
@@ -679,8 +728,8 @@ class BottomUpForest {
                         width, lanes);
         }
       }
-      auto op = ops_.data();
-      for (const auto& tree : trees_) {
+      auto op = program.ops;
+      for (const auto& tree : program.trees) {
         select512<Wide, groups>(op, tree.count, input, slots);
         op += tree.count;
         const unsigned root = tree.count ? kLeaves + tree.count - 1 : 0;

@@ -263,7 +263,7 @@ TYPED_TEST_SUITE(DecisionTreeTest, Trees);
 TYPED_TEST(DecisionTreeTest, Constant) {
   using T = typename TypeParam::value_type;
   uint32_t ids[] = {42};
-  const TypeParam tree(std::span<const Split<T>>{}, ids);
+  const TypeParam tree(std::span<const NumericSplit<T>>{}, ids);
   EXPECT_EQ(tree.leaf_count(), 1u);
   EXPECT_EQ(tree.evaluate({}), 0u);
   EXPECT_EQ(ids[0], 0u);
@@ -274,7 +274,7 @@ TYPED_TEST(DecisionTreeTest, EqualityAndNanRoutingAreIndependent) {
   const T inf = std::numeric_limits<T>::infinity();
   for (bool strict : {false, true}) {
     for (bool nan_right : {false, true}) {
-      const Split<T> splits[] = {{0, 0, ~1, ~0, strict, nan_right}};
+      const NumericSplit<T> splits[] = {{0, 0, ~1, ~0, strict, nan_right}};
       uint32_t ids[] = {2, 2};
       const TypeParam tree(splits, ids);
       for (T x :
@@ -297,7 +297,7 @@ TYPED_TEST(DecisionTreeTest, RowTailsAndWideGather) {
                          31u, 32u, 33u, 64u, 256u}) {
     std::vector<T> row(width, T{-1});
     for (unsigned i = 0; i < width; ++i) {
-      const Split<T> splits[] = {{i, 0, ~0, ~1}};
+      const NumericSplit<T> splits[] = {{i, 0, ~0, ~1}};
       std::array<uint32_t, 2> ids{UINT32_MAX, UINT32_MAX};
       const TypeParam tree(splits, ids);
       row[i] = 1;
@@ -319,7 +319,7 @@ TYPED_TEST(DecisionTreeTest, RandomIrregularTreesMatchSplitWalk) {
       }
     }
     SCOPED_TRACE(n);
-    std::vector<Split<T>> splits(n);
+    std::vector<NumericSplit<T>> splits(n);
     int32_t root = 0;
     std::vector<int32_t*> open{&root};
     for (int32_t i = 0; i < n; ++i) {
@@ -370,7 +370,7 @@ TYPED_TEST(DecisionTreeTest, RandomIrregularTreesMatchSplitWalk) {
 
 TYPED_TEST(DecisionTreeTest, RejectsInvalidTreesAndSpanSizes) {
   using T = typename TypeParam::value_type;
-  auto reject = [](std::vector<Split<T>> splits) {
+  auto reject = [](std::vector<NumericSplit<T>> splits) {
     EXPECT_THROW((void)TypeParam(splits), std::invalid_argument);
   };
   reject({{0, 0, 0, ~0}});                  // Cycle.
@@ -381,7 +381,7 @@ TYPED_TEST(DecisionTreeTest, RejectsInvalidTreesAndSpanSizes) {
   reject({{0, 0, ~0, ~1}, {0, 0, 1, ~2}});  // Unreachable cycle.
 
   reject({{0, std::numeric_limits<T>::quiet_NaN(), ~0, ~1}});
-  const Split<T> splits[] = {{2, 0, ~0, ~1}};
+  const NumericSplit<T> splits[] = {{2, 0, ~0, ~1}};
   uint32_t ids[3] = {};
   EXPECT_THROW((void)TypeParam(splits, ids), std::invalid_argument);
   EXPECT_THROW((void)TypeParam(splits, std::span(ids).first(1)),
@@ -409,7 +409,7 @@ TYPED_TEST(IrregularTreeTest, PackedAnswers) {
   using Word = std::conditional_t<sizeof(T) == 4, uint32_t, uint64_t>;
   const Word predicate =
       std::bit_cast<Word>(std::numeric_limits<T>::quiet_NaN());
-  const Split<T> splits[] = {
+  const NumericSplit<T> splits[] = {
       {0, std::bit_cast<T>(predicate), 1, -3, true, true},
       {1, 1, -1, -2, true}};
   const uint8_t categorical[] = {1, 0};
@@ -430,7 +430,7 @@ TYPED_TEST(IrregularTreeTest, MixedSpineAtRowBoundaries) {
   constexpr Word sign = Word{1} << (std::numeric_limits<Word>::digits - 1);
   for (unsigned width : {17u, 23u, 24u, 25u, 31u, 32u, 33u, 256u}) {
     SCOPED_TRACE(width);
-    std::array<Split<T>, n> splits;
+    std::array<NumericSplit<T>, n> splits;
     std::array<uint8_t, n> categorical;
     std::vector<T> row(width);
     // A right spine puts the last split of the full tile in lane K-1.
@@ -475,7 +475,7 @@ TYPED_TEST(IrregularTreeTest, EverySmallShapeAndDecisionMask) {
       }
       ++count;
       SCOPED_TRACE(shape);
-      std::vector<Split<T>> splits(n);
+      std::vector<NumericSplit<T>> splits(n);
       unsigned pos = 0, next = 0;
       int32_t leaf = n;
       auto parse = [&](auto& self) -> int32_t {
@@ -511,7 +511,7 @@ TYPED_TEST(IrregularTreeTest, EveryExitAlongAlternatingSpine) {
   using T = typename TypeParam::value_type;
   constexpr int n = 513;
   constexpr unsigned k = TestFixture::capacity;
-  std::vector<Split<T>> splits;
+  std::vector<NumericSplit<T>> splits;
   for (int i = 0; i < n; ++i) {
     const int next = i + 1 == n ? ~n : i + 1;
     if (i % 2) {
@@ -563,7 +563,7 @@ TYPED_TEST(IrregularTreeTest, WeightedVisitsMatchAllEdgeCuts) {
   constexpr unsigned k = TestFixture::capacity;
   constexpr int n = k + 3;
   auto child = [](int i) { return i < n ? i : ~(i - n); };
-  std::vector<Split<T>> splits;
+  std::vector<NumericSplit<T>> splits;
   for (int i = 0; i < n; ++i) {
     splits.push_back({unsigned(i), 0, child(2 * i + 1), child(2 * i + 2)});
   }
@@ -593,7 +593,7 @@ TYPED_TEST(IrregularTreeTest, WeightedVisitsMatchAllEdgeCuts) {
 
 TYPED_TEST(IrregularTreeTest, RejectsBadWeightsFeaturesAndVisitRows) {
   using T = typename TypeParam::value_type;
-  Split<T> splits[] = {{0, 0, ~0, 1}, {255, 0, ~1, ~2}};
+  NumericSplit<T> splits[] = {{0, 0, ~0, 1}, {255, 0, ~1, ~2}};
   const uint32_t weights[] = {3, 2, 1};
   const uint8_t flags[] = {1, 2};
   EXPECT_THROW((void)TypeParam(splits, {}, {}, flags), std::invalid_argument);
@@ -1212,7 +1212,7 @@ TYPED_TEST(ForestTest, BottomUpNumericalCuts) {
 TYPED_TEST(ForestTest, BatchOrderAndMaskBoundaries) {
   using T = TypeParam;
   const T inf = std::numeric_limits<T>::infinity();
-  std::vector<std::vector<Split<T>>> trees{
+  std::vector<std::vector<NumericSplit<T>>> trees{
       {}, {{1, -inf, ~0, ~1, true, false}}, {{0, 0, ~1, ~0, true, true}}};
   for (int n : {3, 17, 100}) {
     auto& chain = trees.emplace_back();
@@ -1263,7 +1263,7 @@ TYPED_TEST(ForestTest, BatchOrderAndMaskBoundaries) {
 TYPED_TEST(ForestTest, PackedLimits) {
   using T = TypeParam;
   constexpr int n = sizeof(T) == 4 ? 255 : 65535;
-  std::vector<Split<T>> splits;
+  std::vector<NumericSplit<T>> splits;
   for (int i = 0; i < n; ++i) {
     splits.push_back({65535, T(i), ~i, i + 1 == n ? ~n : i + 1});
   }
@@ -1287,7 +1287,7 @@ TYPED_TEST(ForestTest, MixedDepthsAndOriginalOrder) {
       -inf, -std::numeric_limits<T>::max(),     -1, -tiny, -T{0}, T{0}, tiny, 1,
       inf,  std::numeric_limits<T>::quiet_NaN()};
   for (unsigned count : {0u, 1u, 7u, 17u, 39u}) {
-    std::vector<std::vector<Split<T>>> trees(count);
+    std::vector<std::vector<NumericSplit<T>>> trees(count);
     for (unsigned t = 0; t < count; ++t) {
       const int depth = t % 13;
       for (int i = 0; i < depth; ++i) {
@@ -1332,7 +1332,7 @@ TYPED_TEST(ForestTest, MixedDepthsAndOriginalOrder) {
 
 TEST(DecisionTreeDepth, EarlyLeavesAlongLongRightSpine) {
   constexpr int32_t n = 65537;
-  std::vector<Split<double>> splits;
+  std::vector<NumericSplit<double>> splits;
   for (int32_t i = 0; i < n; ++i) {
     splits.push_back({0, double(i), ~i, i + 1 == n ? ~n : i + 1});
   }
@@ -1347,7 +1347,7 @@ TEST(DecisionTreeDepth, EarlyLeavesAlongLongRightSpine) {
 TEST(DecisionTreeFeature, ChecksWidthBeforeNarrowing) {
   using Narrow = TiledTree<float, 128>;
   using Wide = TiledTree<float, 128, uint16_t>;
-  Split<float> splits[] = {{256, 0, ~0, ~1}};
+  NumericSplit<float> splits[] = {{256, 0, ~0, ~1}};
   EXPECT_THROW((void)Narrow(splits), std::invalid_argument);
   uint32_t ids[] = {2, 2};
   const Wide tree(splits, ids);

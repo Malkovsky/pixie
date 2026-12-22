@@ -13,7 +13,7 @@ namespace pixie::decision_tree::detail {
 // Both builders require a tree, not a DAG. Check reachability iteratively
 // before any narrowing or writes to the caller's permutation.
 template <class Feature, class T>
-std::size_t Validate(std::span<const Split<T>> splits,
+std::size_t Validate(std::span<const NumericSplit<T>> splits,
                      std::span<std::uint32_t> ids) {
   const auto n = splits.size();
   if (n > std::numeric_limits<std::int32_t>::max() ||

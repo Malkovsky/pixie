@@ -14,7 +14,7 @@ namespace pixie::decision_tree {
 /// negative IDs and unknown IDs go right. Finite inputs truncate toward zero.
 template <class T>
 struct MixedSplit {
-  Split<T> split;
+  NumericSplit<T> split;
   std::vector<std::uint32_t> categories;
 };
 
@@ -34,7 +34,8 @@ class CategoricalForest {
   };
   std::vector<Table> tables_;
   std::vector<unsigned> numeric_;
-  InterleavedForest<Tree> forest_{std::span<const std::vector<Split<T>>>{}};
+  InterleavedForest<Tree> forest_{
+      std::span<const std::vector<NumericSplit<T>>>{}};
   std::size_t input_width_ = 0;
   unsigned expanded_ = 0;
 
@@ -51,7 +52,7 @@ class CategoricalForest {
     };
     std::map<unsigned, Group> groups;
     std::map<unsigned, unsigned> numbers;
-    std::vector<std::vector<Split<T>>> splits(trees.size());
+    std::vector<std::vector<NumericSplit<T>>> splits(trees.size());
     std::vector<std::vector<Word>> predicates(trees.size());
     for (std::size_t t = 0; t < trees.size(); ++t) {
       predicates[t].resize(trees[t].size());

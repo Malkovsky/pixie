@@ -22,7 +22,7 @@ namespace pixie::decision_tree::detail {
 // edge (0) or contributes its own open component. These choices exhaust all
 // connected partitions and the two remaining subproblems are independent.
 template <unsigned K, class T>
-auto partition_tiles(std::span<const Split<T>> splits,
+auto partition_tiles(std::span<const NumericSplit<T>> splits,
                      std::span<const std::uint32_t> weights) {
   // At most INT32_MAX charges of at most UINT32_MAX each.
   using Cost = std::pair<std::uint64_t, std::uint32_t>;

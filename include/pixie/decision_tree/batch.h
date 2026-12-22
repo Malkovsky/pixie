@@ -91,7 +91,7 @@ inline std::uint64_t right_mask(const T* column,
 template <class T>
 class BatchForest {
   static_assert(std::is_same_v<T, float> || std::is_same_v<T, double>);
-  using Tree = std::vector<Split<T>>;
+  using Tree = std::vector<NumericSplit<T>>;
   struct alignas(64) Column {
     T values[64]{};
   };
@@ -99,7 +99,7 @@ class BatchForest {
  public:
   /// Copies trees in input order. Throws invalid_argument for malformed trees,
   /// NaN thresholds or more than INT32_MAX splits in any one tree.
-  explicit BatchForest(std::span<const std::vector<Split<T>>> trees) {
+  explicit BatchForest(std::span<const std::vector<NumericSplit<T>>> trees) {
     trees_.reserve(trees.size());
     for (const auto& tree : trees) {
       width_ = std::max(width_, detail::Validate<std::uint32_t, T>(tree, {}));
@@ -111,7 +111,7 @@ class BatchForest {
   [[nodiscard]] std::size_t size_bytes() const noexcept {
     std::size_t bytes = trees_.capacity() * sizeof(Tree);
     for (const auto& tree : trees_) {
-      bytes += tree.capacity() * sizeof(Split<T>);
+      bytes += tree.capacity() * sizeof(NumericSplit<T>);
     }
     return bytes;
   }

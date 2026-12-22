@@ -9,12 +9,15 @@
 #include <fstream>
 #include <map>
 #include <random>
+#include <set>
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <type_traits>
 #include <vector>
 
+#include "decision_tree_workloads.h"
 #include "pixie/decision_tree/implementations.h"
 
 namespace pixie::decision_tree {
@@ -40,7 +43,7 @@ void CompareBatch(benchmark::State& state,
                   Schedule schedule,
                   unsigned batch,
                   const std::vector<std::vector<T>>& rows,
-                  const std::vector<std::vector<Split<T>>>& trees,
+                  const std::vector<std::vector<NumericSplit<T>>>& trees,
                   const std::vector<std::vector<uint32_t>>& expected) {
   const auto width = rows.front().size();
   std::vector<T> input;
@@ -110,7 +113,7 @@ void Compare(benchmark::State& state,
              Schedule schedule,
              unsigned param,
              const std::vector<std::vector<T>>& rows,
-             const std::vector<std::vector<Split<T>>>& trees,
+             const std::vector<std::vector<NumericSplit<T>>>& trees,
              const std::vector<std::vector<uint32_t>>& expected) {
   if (schedule >= Schedule::Row) {
     return CompareBatch(state, schedule, param, rows, trees, expected);
@@ -234,7 +237,7 @@ void Evaluate(benchmark::State& state,
   std::vector<Tree> forest;
   forest.reserve(trees);
   size_t bytes = 0;
-  std::vector<std::vector<Split<T>>> source;
+  std::vector<std::vector<NumericSplit<T>>> source;
   std::vector<std::vector<uint32_t>> reference;
   if (schedule != Schedule::Single) {
     reference.resize(count, std::vector<uint32_t>(trees));
@@ -248,7 +251,7 @@ void Evaluate(benchmark::State& state,
     if (synthetic_width) {
       n = 1 + rng() % 255;
     }
-    std::vector<Split<T>> splits(n);
+    std::vector<NumericSplit<T>> splits(n);
     if (synthetic_width) {
       // Grow random open edges instead of complete levels to force divergence.
       int32_t root = 0;
@@ -303,8 +306,9 @@ void Evaluate(benchmark::State& state,
       continue;
     }
     std::vector<uint32_t> original(n + 1, UINT32_MAX);
-    const auto& tree = forest.emplace_back(std::span<const Split<T>>(splits),
-                                           std::span<uint32_t>(original));
+    const auto& tree =
+        forest.emplace_back(std::span<const NumericSplit<T>>(splits),
+                            std::span<uint32_t>(original));
     bytes += tree.size_bytes();
     for (size_t i = 0; i < count; ++i) {
       const auto id = tree.evaluate(rows[i]);
@@ -501,7 +505,7 @@ template <class T>
 void DirectRun(benchmark::State& state, std::string path) {
   MixedFixture<T> data(path);
   struct Node {
-    Split<T> s;
+    NumericSplit<T> s;
     unsigned begin, end;
   };
   std::vector<std::vector<Node>> trees;
@@ -618,7 +622,7 @@ struct AnswerScorer {
     entries.reserve(data.trees.size());
     for (size_t t = 0; t < data.trees.size(); ++t) {
       const auto& source = data.trees[t];
-      std::vector<Split<double>> splits;
+      std::vector<NumericSplit<double>> splits;
       std::vector<uint8_t> flags;
       for (const auto& [s, set] : source) {
         auto& split = splits.emplace_back(s);
@@ -728,12 +732,73 @@ MixedFixture<T> ScoreFixture(const std::string& path,
 
 enum class ScoreMode { Raw, Prepare, Prepared, Inclusive };
 
+// Compute reference IDs independently of the encoders. Statistics describe
+// only held-out rows. leaves32 measures divergence, not the number of tiles.
+template <class T>
+MixedFixture<T> Workload(benchmark::State& state, const workloads::Profile& p) {
+  MixedFixture<T> data;
+  workloads::Generate<T>(p, data);
+  const unsigned first = data.n / 2;
+  data.expected.resize(data.n * p.trees);
+  size_t depth = 0, early = 0, distinct = 0, splits = 0, categories = 0;
+  std::set<std::tuple<unsigned, T, bool, bool>> cuts;
+  std::vector<unsigned> seen(p.leaves);
+  for (unsigned t = 0; t < p.trees; ++t) {
+    const auto& tree = data.trees[t];
+    splits += tree.size();
+    for (const auto& [s, ids] : tree) {
+      if (ids.empty()) {
+        cuts.emplace(s.feature, s.threshold, s.strict, s.nan_right);
+      } else {
+        ++categories;
+      }
+    }
+    std::fill(seen.begin(), seen.end(), 0);
+    for (unsigned i = first; i < data.n; ++i) {
+      int node = 0;
+      unsigned steps = 0;
+      while (node >= 0) {
+        const auto& [s, ids] = tree.at(node);
+        const T x = data.rows[i * data.w + s.feature];
+        bool left;
+        if (!ids.empty()) {
+          left = std::isfinite(x) &&
+                 std::find(ids.begin(), ids.end(), uint32_t(x)) != ids.end();
+        } else {
+          left = std::isnan(x)
+                     ? !s.nan_right
+                     : (s.strict ? x < s.threshold : x <= s.threshold);
+        }
+        node = left ? s.left : s.right;
+        ++steps;
+      }
+      data.expected[i * p.trees + t] = ~node;
+      depth += steps;
+      early += steps == 1;
+      const unsigned group = 1 + (i - first) / 32;
+      distinct += seen.at(~node) != group;
+      seen[~node] = group;
+    }
+  }
+  const double paths = (data.n - first) * p.trees;
+  state.counters["depth"] = depth / paths;
+  state.counters["root_exit"] = early / paths;
+  state.counters["leaves32"] = distinct * 32 / paths;
+  state.counters["cat_fraction"] = double(categories) / splits;
+  state.counters["cut_reuse"] =
+      cuts.empty() ? 0 : double(splits - categories) / cuts.size();
+  state.counters["splits"] = splits;
+  return data;
+}
+
 struct ScoreOptions {
   unsigned leaves = 0;
   bool coherent = false;
   unsigned cutoff = 0;
   Strategy strategy = Strategy::Auto;
   bool profile = false;
+  const workloads::Profile* workload = nullptr;
+  Accumulation accumulation = Accumulation::Fast;
 };
 
 template <class Forest,
@@ -748,7 +813,9 @@ void ScoreMixed(benchmark::State& state,
                 unsigned batch,
                 ScoreOptions options) {
   try {
-    auto data = ScoreFixture<T>(path, options.leaves, options.coherent);
+    auto data = options.workload
+                    ? Workload<T>(state, *options.workload)
+                    : ScoreFixture<T>(path, options.leaves, options.coherent);
     // The fixture supplies original leaf IDs, not trained scores. Assign
     // deterministic payloads so both schedules include the same reduction.
     std::vector<std::vector<double>> values(data.trees.size());
@@ -765,7 +832,24 @@ void ScoreMixed(benchmark::State& state,
     }
     const auto start = std::chrono::steady_clock::now();
     Forest forest = [&] {
-      if constexpr (std::is_same_v<Forest, InferenceEngine<T>>) {
+      if constexpr (std::is_same_v<Forest, DecisionForest<T>>) {
+        std::vector<std::vector<Split<T>>> nodes(values.size());
+        std::vector<Tree<T>> trees;
+        for (size_t t = 0; t < values.size(); ++t) {
+          for (const auto& [s, ids] : data.trees[t]) {
+            nodes[t].push_back({s.feature, s.left, s.right, s.threshold,
+                                !ids.empty() ? Comparison::In
+                                : s.strict   ? Comparison::Less
+                                             : Comparison::LessEqual,
+                                !ids.empty() || s.nan_right
+                                    ? MissingDirection::Right
+                                    : MissingDirection::Left,
+                                ids});
+          }
+          trees.push_back({nodes[t], values[t]});
+        }
+        return Forest(trees, {.feature_count = data.w});
+      } else if constexpr (std::is_same_v<Forest, InferenceEngine<T>>) {
         if (options.profile) {
           auto profile = std::span(data.rows).first(size_t(first) * data.w);
           return Forest(data.trees, values, options.strategy, profile, data.w);
@@ -801,9 +885,11 @@ void ScoreMixed(benchmark::State& state,
           unsigned n = std::min(batch, data.n - i);
           auto rows = std::span(data.rows).subspan(i * data.w, n * data.w);
           auto result = std::span(out).subspan(i, n);
-          if constexpr (requires {
-                          forest.evaluate(rows, n, data.w, result);
-                        }) {
+          if constexpr (std::is_same_v<Forest, DecisionForest<T>>) {
+            forest.predict(rows, n, data.w, result, {options.accumulation});
+          } else if constexpr (requires {
+                                 forest.evaluate(rows, n, data.w, result);
+                               }) {
             forest.evaluate(rows, n, data.w, result);
           } else {
             for (unsigned j = 0; j < n; ++j) {
@@ -821,10 +907,16 @@ void ScoreMixed(benchmark::State& state,
     score();
     for (size_t i = first; i < data.n; ++i) {
       double expected = 0;
+      long double precise = 0;
       for (size_t t = 0; t < values.size(); ++t) {
-        expected += values[t].at(data.expected[i * values.size() + t]);
+        const auto value = values[t].at(data.expected[i * values.size() + t]);
+        expected += value;
+        precise += value;
       }
-      if (out[i] != expected) {
+      if (options.accumulation == Accumulation::Accurate
+              ? !(std::abs(out[i] - precise) <=
+                  4 * std::numeric_limits<double>::epsilon() * precise)
+              : out[i] != expected) {
         state.SkipWithError("Incorrect forest sum");
         return;
       }
@@ -865,6 +957,44 @@ void ScoreMixed(benchmark::State& state,
     state.SetItemsProcessed(state.iterations() * evaluations);
   } catch (const std::exception& e) {
     state.SkipWithError(e.what());
+  }
+}
+
+template <class T>
+void RegisterSuite() {
+  for (const auto& p : workloads::profiles) {
+    const std::string prefix =
+        std::string("suite/") + p.name + (sizeof(T) == 4 ? "/f32/" : "/f64/");
+    auto add = [&]<class Forest>(const char* name, unsigned batch,
+                                 bool profile = false) {
+      auto key = prefix + name + "/" + std::to_string(batch);
+      benchmark::RegisterBenchmark(
+          key.c_str(), ScoreMixed<Forest, T, true>, std::string{}, batch,
+          ScoreOptions{.profile = profile, .workload = &p});
+    };
+    using Engine = InferenceEngine<T>;
+    if (p.leaves == 31 || p.leaves == 255) {
+      for (auto mode : {Accumulation::Fast, Accumulation::Accurate}) {
+        const auto key =
+            prefix +
+            (mode == Accumulation::Fast ? "forest/fast" : "forest/accurate");
+        benchmark::RegisterBenchmark(
+            key.c_str(), ScoreMixed<DecisionForest<T>, T, true>, std::string{},
+            1024u, ScoreOptions{.workload = &p, .accumulation = mode});
+      }
+    }
+    add.template operator()<Engine>("auto", 1);
+    add.template operator()<Engine>("auto", 1024);
+    if (p.leaves <= 32) {
+      add.template operator()<Engine>("auto", 100);
+      add.template operator()<BottomUpForest<T>>("bottom", 1024);
+      if constexpr (std::is_same_v<T, double>) {
+        add.template operator()<PathMaskForest>("path", 1);
+      }
+    }
+    if (p.leaves == 63) {
+      add.template operator()<Engine>("profiled", 1024, true);
+    }
   }
 }
 
@@ -1055,7 +1185,7 @@ void RegisterMixed(std::string name, std::string path) {
   }
 }
 
-// Split leaf intervals in half or roughly 1:7. A fresh feature at each
+// NumericSplit leaf intervals in half or roughly 1:7. A fresh feature at each
 // depth gives independent decisions, with traffic proportional to leaf count.
 template <class T>
 MixedFixture<T> SyntheticTrees(bool skew, unsigned leaves) {
@@ -1090,7 +1220,7 @@ MixedFixture<T> SyntheticTrees(bool skew, unsigned leaves) {
 template <class T>
 struct PreparedTrees {
   struct Input {
-    std::vector<Split<T>> splits;
+    std::vector<NumericSplit<T>> splits;
     std::vector<uint32_t> weights, ids;
     size_t offset;
   };
@@ -1323,6 +1453,8 @@ void RegisterIrregular(std::string model, std::string source) {
 }
 
 const bool registered = [] {
+  RegisterSuite<float>();
+  RegisterSuite<double>();
   for (unsigned leaves : {64u, 256u, 1024u, 4096u}) {
     auto add = [&](std::string name, auto run, bool weighted = false,
                    bool shift = false, bool smooth = false) {

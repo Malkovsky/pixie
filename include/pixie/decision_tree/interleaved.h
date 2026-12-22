@@ -58,7 +58,8 @@ class InterleavedForest {
  public:
   /// Copies the forest in input order. Each tree must satisfy Tree's
   /// constructor requirements, including its feature and offset limits.
-  explicit InterleavedForest(std::span<const std::vector<Split<T>>> trees) {
+  explicit InterleavedForest(
+      std::span<const std::vector<NumericSplit<T>>> trees) {
     trees_.reserve(trees.size());
     std::size_t total = 0;
     for (const auto& splits : trees) {

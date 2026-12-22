@@ -343,7 +343,7 @@ if (PIXIE_TESTS)
             gtest_main
             ${PIXIE_DIAGNOSTICS_LIBS})
 
-    add_executable(decision_tree_tests src/tests/decision_tree.cpp)
+    add_executable(decision_tree_tests src/tests/decision_tree.cpp src/tests/decision_forest.cpp)
     target_link_libraries(decision_tree_tests PRIVATE pixie::pixie gtest_main)
 
     add_executable(wavelet_tree_tests

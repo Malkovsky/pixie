@@ -38,6 +38,7 @@ class PathMaskForest {
   struct Table {
     std::uint32_t feature;
     bool has_nan_right = false;
+    std::size_t nan_bin = 0;
 #if defined(__AVX2__) && !defined(__AVX512F__)
     // Nonzero when categories maps IDs directly to one-based bins.
     std::uint16_t other_bin = 0;
@@ -49,6 +50,9 @@ class PathMaskForest {
     // One-based bin numbers. Zero means no left subtree is excluded.
     std::size_t bin(double x) const {
       if (!categories.empty()) {
+        if (nan_bin && std::isnan(x)) {
+          return nan_bin;
+        }
         // Truncation maps (-1, 0) to category zero. Check before casting.
 #if defined(__AVX2__) && !defined(__AVX512F__)
         if (other_bin) {
@@ -126,7 +130,7 @@ class PathMaskForest {
     values_.reserve(total);
     for (std::size_t t = 0; t < count; ++t) {
       const auto& tree = trees[t];
-      std::vector<Split<double>> splits;
+      std::vector<NumericSplit<double>> splits;
       splits.reserve(tree.size());
       for (const auto& [split, categories] : tree) {
         if (split.feature == UINT32_MAX) {
@@ -174,6 +178,9 @@ class PathMaskForest {
         if (categorical) {
           ids.insert(ids.end(), node->categories.begin(),
                      node->categories.end());
+          if (node->split.category_nan_left) {
+            table.nan_bin = 1;
+          }
         } else {
           cuts.emplace_back(node->split.threshold, !node->split.strict);
           table.has_nan_right |= node->split.nan_right;
@@ -186,8 +193,11 @@ class PathMaskForest {
       };
       deduplicate(ids);
       deduplicate(cuts);
-      const auto bins =
-          categorical ? ids.size() + 1 : cuts.size() + table.has_nan_right;
+      if (table.nan_bin) {
+        table.nan_bin = ids.size() + 2;
+      }
+      const auto bins = categorical ? ids.size() + 1 + (table.nan_bin != 0)
+                                    : cuts.size() + table.has_nan_right;
       if (bins > table.masks.max_size() / count) {
         throw std::length_error("Path mask table too large");
       }
@@ -203,6 +213,9 @@ class PathMaskForest {
             }
           }
           masks[ids.size() * count] |= left;
+          if (table.nan_bin && !node->split.category_nan_left) {
+            masks[(ids.size() + 1) * count] |= left;
+          }
         } else {
           const auto& s = node->split;
           const auto cut = std::lower_bound(cuts.begin(), cuts.end(),
@@ -310,12 +323,20 @@ class PathMaskForest {
   /// Returns the raw sum in input tree order, or zero for an empty forest.
   /// Borrows row only for this call. Throws invalid_argument for a short row.
   double evaluate(std::span<const double> row) const {
+    double sum = 0;
+    visit(row, [&](double value) { sum += value; });
+    return sum;
+  }
+
+  /// Calls emit once per selected payload, in tree order. Borrows row only
+  /// for this call and throws invalid_argument for a short row.
+  template <class Emit>
+  void visit(std::span<const double> row, Emit emit) const {
     if (row.size() < width_) {
       throw std::invalid_argument("Short input row");
     }
     constexpr std::size_t block = 1024;
     const auto count = offsets_.size();
-    double sum = 0;
     for (std::size_t base = 0; base < count; base += block) {
       const auto n = std::min(block, count - base);
       alignas(64) Mask failed[block];
@@ -323,10 +344,9 @@ class PathMaskForest {
       // The reached leaf survives. Every earlier DFS leaf diverged at a
       // failed left turn, so only the first surviving bit matters.
       for (std::size_t i = 0; i < n; ++i) {
-        sum += values_[offsets_[base + i] + std::countr_one(failed[i])];
+        emit(values_[offsets_[base + i] + std::countr_one(failed[i])]);
       }
     }
-    return sum;
   }
 };
 

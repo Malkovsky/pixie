@@ -64,7 +64,7 @@ class IrregularTree
   /// goes left iff their intersection is nonzero, ignoring strict/nan_right.
   /// Throws invalid_argument for wrong sizes, flags above 1, invalid trees,
   /// more than INT32_MAX splits, features above 255 or NaN numeric thresholds.
-  explicit IrregularTree(std::span<const Split<T>> splits,
+  explicit IrregularTree(std::span<const NumericSplit<T>> splits,
                          std::span<std::uint32_t> original_ids = {},
                          std::span<const std::uint32_t> weights = {},
                          std::span<const std::uint8_t> categorical = {})
@@ -78,7 +78,7 @@ class IrregularTree
       width_ = detail::Validate<std::uint8_t>(splits, original_ids);
     } else {
       // Keep arbitrary predicate words out of numeric NaN validation.
-      std::vector<Split<T>> numeric(splits.begin(), splits.end());
+      std::vector<NumericSplit<T>> numeric(splits.begin(), splits.end());
       for (std::size_t i = 0; i < splits.size(); ++i) {
         if (categorical[i] > 1) {
           throw std::invalid_argument("Invalid categorical flag");

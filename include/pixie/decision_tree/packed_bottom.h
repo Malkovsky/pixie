@@ -7,6 +7,7 @@
 #include <cstring>
 #include <span>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 #if defined(__AVX2__) || defined(__AVX512BW__)
@@ -34,11 +35,11 @@ class PackedBottomForest {
   Core core_;
 
  public:
-  /// Copies mixed splits and double payloads in source leaf ID order. Throws
-  /// invalid_argument for malformed trees, mismatched sizes, UINT32_MAX
-  /// features or NaN numerical cuts. The BottomUpForest length_error limits
-  /// apply to columns, category IDs, cuts and bitmap bytes, but not tree leaf
-  /// counts.
+  /// Compiles mixed splits and double payloads supplied in source leaf ID
+  /// order. Throws invalid_argument for malformed trees, mismatched sizes,
+  /// UINT32_MAX features or NaN numerical cuts. The BottomUpForest length_error
+  /// limits apply to columns, category IDs, cuts and bitmap bytes, but not tree
+  /// leaf counts.
   PackedBottomForest(std::span<const std::vector<MixedSplit<T>>> trees,
                      std::span<const std::vector<double>> values)
       : core_(compile(trees, values)) {}
@@ -49,6 +50,83 @@ class PackedBottomForest {
            tiles_.capacity() * sizeof(Tile);
   }
 
+  /// Returns independent, prediction-equivalent trees and payloads in forest
+  /// order. Split and leaf IDs may change. Category sets are sorted and unique;
+  /// unused categorical threshold and flags are zero.
+  [[nodiscard]] std::pair<std::vector<std::vector<MixedSplit<T>>>,
+                          std::vector<std::vector<double>>>
+  export_model() const {
+    std::vector<std::vector<MixedSplit<T>>> trees(roots_.size());
+    std::vector<std::vector<double>> values(roots_.size());
+    for (std::size_t i = 0; i < roots_.size(); ++i) {
+      const auto root = roots_[i];
+      const auto end = i + 1 < roots_.size() ? roots_[i + 1] : tiles_.size();
+      const auto base = tiles_[root].op;
+      const auto count =
+          tiles_[end - 1].op + core_.trees_[end - 1].count - base;
+      trees[i].reserve(count);
+      values[i].reserve(count + 1);
+      // Reverse postorder within each tile puts its root at its relative
+      // instruction offset. Continuations can then link forward directly.
+      for (auto j = root; j < end; ++j) {
+        const auto& tile = tiles_[j];
+        const auto& tree = core_.trees_[j];
+        const auto first_leaf = values[i].size();
+        values[i].insert(values[i].end(), tree.values + tile.children,
+                         tree.values + tree.count + 1);
+        auto child = [&](unsigned id) -> std::int32_t {
+          if (id >= kLeaves) {
+            return tile.op - base + tree.count - 1 - (id - kLeaves);
+          }
+          if (id < tile.children) {
+            return tiles_[tile.first_child + id].op - base;
+          }
+          return ~std::int32_t(first_leaf + id - tile.children);
+        };
+        for (unsigned n = tree.count; n > 0; --n) {
+          const auto& op = core_.ops_[tile.op + n - 1];
+          const auto& col = core_.columns_[op.column];
+          auto& [split, ids] = trees[i].emplace_back();
+          split = {col.source, T{}, child(op.left), child(op.right)};
+          if (col.cuts.empty()) {
+            split.category_nan_left =
+                col.nan_bin && core_.matches(op, col.extent - 1);
+            for (unsigned id = 0; id < col.extent - col.nan_bin; ++id) {
+              if (core_.matches(op, id)) {
+                ids.push_back(id);
+              }
+            }
+          } else {
+            // Numeric bitmaps contain a nonempty prefix ending at the cut,
+            // then at least one zero interval and a separate NaN bit.
+            unsigned cut = 0;
+            while (core_.matches(op, cut + 1)) {
+              ++cut;
+            }
+            split.threshold = col.cuts[cut].first;
+            split.strict = !col.cuts[cut].second;
+            split.nan_right = !core_.matches(op, col.extent - 1);
+          }
+        }
+      }
+    }
+    return {std::move(trees), std::move(values)};
+  }
+
+  /// Writes one selected payload per tree in forest order without allocation.
+  /// Spans must not overlap. Throws invalid_argument if row omits a source or
+  /// out.size() differs from the number of trees.
+  void contributions(std::span<const T> row, std::span<double> out) const {
+    if (row.size() < core_.width_ || out.size() != roots_.size()) {
+      throw std::invalid_argument("Invalid packed contribution dimensions");
+    }
+    unsigned ranks[Core::kColumns];
+    core_.encode_row(row, ranks);
+    for (std::size_t i = 0; i < roots_.size(); ++i) {
+      out[i] = payload(roots_[i], ranks);
+    }
+  }
+
   /// Writes raw sums in tree order (zero for an empty forest). Spans must not
   /// overlap and are only borrowed for this call. Throws invalid_argument if
   /// width omits a source, rows.size() != count * width or out.size() != count.
@@ -56,9 +134,27 @@ class PackedBottomForest {
                 std::size_t count,
                 std::size_t width,
                 std::span<double> out) const {
+    evaluate_range(rows, count, width, out, 0, roots_.size());
+  }
+
+  /// As evaluate(), summing only trees [first, last) without allocation.
+  /// Width must still cover the forest. Throws invalid_argument for reversed
+  /// or out-of-bounds ranges. Empty ranges write zeros.
+  void evaluate_range(std::span<const T> rows,
+                      std::size_t count,
+                      std::size_t width,
+                      std::span<double> out,
+                      std::size_t first,
+                      std::size_t last) const {
+    if (first > last || last > roots_.size()) {
+      throw std::invalid_argument("Invalid packed tree range");
+    }
     // With no continuation edges the compiled tiles form one dense program.
     if (tiles_.size() == roots_.size()) {
-      core_.evaluate(rows, count, width, out);
+      const auto trees = std::span(core_.trees_).subspan(first, last - first);
+      const auto offset = first == last ? 0 : tiles_[first].op;
+      core_.evaluate_program(rows, count, width, out,
+                             {trees, core_.ops_.data() + offset});
       return;
     }
     if (width < core_.width_ || out.size() != count ||
@@ -67,43 +163,43 @@ class PackedBottomForest {
       throw std::invalid_argument("Invalid packed bottom-up batch dimensions");
     }
     std::fill(out.begin(), out.end(), 0.0);
-#if defined(__AVX2__) || (defined(__AVX512BW__) && defined(__AVX512VBMI__))
-    if (core_.wide_) {
-      blocks<true>(rows, width, out);
-    } else {
-      blocks<false>(rows, width, out);
+    if (first == last) {
+      return;
     }
-#else
-    for (std::size_t i = 0; i < count; ++i) {
-      unsigned ranks[Core::kColumns];
-      for (std::size_t j = 0; j < core_.columns_.size(); ++j) {
-        const auto& col = core_.columns_[j];
-        ranks[j] = col.rank(rows[i * width + col.source]);
+    const auto roots = std::span(roots_).subspan(first, last - first);
+#if defined(__AVX2__) || (defined(__AVX512BW__) && defined(__AVX512VBMI__))
+    if (count >= 4) {
+      if (core_.wide_) {
+        blocks<true>(rows, width, out, roots);
+      } else {
+        blocks<false>(rows, width, out, roots);
       }
-      for (auto index : roots_) {
-        for (;;) {
-          const auto& tile = tiles_[index];
-          const auto& tree = core_.trees_[index];
-          unsigned id = tree.count ? kLeaves + tree.count - 1 : 0;
-          while (id >= kLeaves) {
-            const auto& op = core_.ops_[tile.op + id - kLeaves];
-            const unsigned r = ranks[op.column];
-            const bool left =
-                r < 512 && (core_.pool_[op.offset() + r / 8] & (1u << (r % 8)));
-            id = left ? op.left : op.right;
-          }
-          if (id >= tile.children) {
-            out[i] += tree.values[id];
-            break;
-          }
-          index = tile.first_child + id;
-        }
-      }
+      return;
     }
 #endif
+    for (std::size_t i = 0; i < count; ++i) {
+      unsigned ranks[Core::kColumns];
+      core_.encode_row(rows.subspan(i * width, width), ranks);
+      for (auto root : roots) {
+        out[i] += payload(root, ranks);
+      }
+    }
   }
 
  private:
+  double payload(std::size_t index, const unsigned* ranks) const {
+    for (;;) {
+      const auto& tile = tiles_[index];
+      const auto& tree = core_.trees_[index];
+      const unsigned id =
+          core_.select_scalar(core_.ops_.data() + tile.op, tree.count, ranks);
+      if (id >= tile.children) {
+        return tree.values[id];
+      }
+      index = tile.first_child + id;
+    }
+  }
+
   Core compile(std::span<const std::vector<MixedSplit<T>>> trees,
                std::span<const std::vector<double>> values) {
     if (trees.size() != values.size()) {
@@ -114,6 +210,16 @@ class PackedBottomForest {
     std::vector<std::vector<double>> payloads;
     std::size_t op = 0;
     roots_.reserve(trees.size());
+    if (std::all_of(trees.begin(), trees.end(),
+                    [](const auto& tree) { return tree.size() < kLeaves; })) {
+      tiles_.reserve(trees.size());
+      for (const auto& tree : trees) {
+        roots_.push_back(tiles_.size());
+        tiles_.push_back({op, 0, 0});
+        op += tree.size();
+      }
+      return Core(trees, values);
+    }
     for (std::size_t i = 0; i < trees.size(); ++i) {
       const auto& tree = trees[i];
       const auto root = tiles_.size();
@@ -128,7 +234,7 @@ class PackedBottomForest {
       if (values[i].size() != tree.size() + 1) {
         throw std::invalid_argument("Wrong leaf value count");
       }
-      std::vector<Split<T>> splits;
+      std::vector<NumericSplit<T>> splits;
       splits.reserve(tree.size());
       for (const auto& [s, ids] : tree) {
         splits.push_back(s);
@@ -188,7 +294,8 @@ class PackedBottomForest {
   template <bool Wide>
   void blocks(std::span<const T> rows,
               std::size_t width,
-              std::span<double> out) const {
+              std::span<double> out,
+              std::span<const std::size_t> roots) const {
     Vec slots[2 * kLeaves - 1][1];
     for (unsigned i = 0; i < kLeaves; ++i) {
       std::memset(slots[i], i, kRows);
@@ -217,7 +324,7 @@ class PackedBottomForest {
         input[j][0] = Core::template encode<Wide>(col, x, width, lanes);
 #endif
       }
-      for (auto root : roots_) {
+      for (auto root : roots) {
         unsigned top = 0;
         stack[top++] = {root, ~Mask{0} >> (kRows - lanes)};
         while (top) {

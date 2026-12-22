@@ -7,6 +7,7 @@
 #include "pixie/decision_tree/categorical.h"
 #include "pixie/decision_tree/cohort.h"
 #include "pixie/decision_tree/engine.h"
+#include "pixie/decision_tree/forest.h"
 #include "pixie/decision_tree/horizontal.h"
 #include "pixie/decision_tree/interleaved.h"
 #include "pixie/decision_tree/irregular.h"

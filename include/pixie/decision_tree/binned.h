@@ -343,7 +343,7 @@ class BinnedForest {
       roots_.push_back(~base);
       return;
     }
-    std::vector<Split<T>> splits;
+    std::vector<NumericSplit<T>> splits;
     splits.reserve(tree.size());
     for (const auto& [s, ids] : tree) {
       splits.push_back(s);
