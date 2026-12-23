@@ -1,10 +1,12 @@
+#pragma once
+
 #include <pixie/map.h>
 
 #include <unordered_map>
 
 namespace pixie {
 template <typename K, typename V>
-class UnorderedMap : public MapMutBase<K, V, UnorderedMap<K, V>> {
+class UnorderedMap : public MutableMapBase<K, V, UnorderedMap<K, V>> {
  public:
   std::size_t size_impl() const { return inner.size(); }
 

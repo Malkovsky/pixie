@@ -35,7 +35,7 @@ class MapBase {
  * to values of type `V`
  */
 template <typename K, typename V, typename Impl>
-class MapMutBase : public MapBase<K, V, Impl> {
+class MutableMapBase : public MapBase<K, V, Impl> {
  public:
   /** @brief insert mapping `key` -> `value` if `key` was present not in the
    * domain, unspecified otherwise
