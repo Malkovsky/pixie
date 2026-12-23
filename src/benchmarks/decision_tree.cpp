@@ -11,8 +11,8 @@
 #include <set>
 #include <span>
 #include <string>
+#include <string_view>
 #include <tuple>
-#include <type_traits>
 #include <vector>
 
 #include "decision_tree_workloads.h"
@@ -129,12 +129,13 @@ MixedFixture<T> Workload(benchmark::State& state,
   return data;
 }
 
-template <class T, class Forest = DecisionForest<T>>
+template <class T>
 void Score(benchmark::State& state,
            const workloads::Profile& profile,
            unsigned batch,
            Accumulation mode,
-           Domain domain) {
+           Domain domain,
+           Optimization optimization) {
   try {
     auto data = Workload<T>(state, profile, domain);
     const unsigned first = data.n / 2;
@@ -147,7 +148,7 @@ void Score(benchmark::State& state,
       }
     }
     const auto start = std::chrono::steady_clock::now();
-    Forest forest = [&] {
+    auto forest = [&] {
       std::vector<std::vector<Split<T>>> nodes(values.size());
       std::vector<Tree<T>> trees;
       for (size_t t = 0; t < values.size(); ++t) {
@@ -163,11 +164,8 @@ void Score(benchmark::State& state,
         }
         trees.push_back({nodes[t], values[t]});
       }
-      if constexpr (std::is_same_v<Forest, detail::CompactForest<T>>) {
-        return Forest(trees);
-      } else {
-        return Forest({.trees = trees, .feature_count = data.w});
-      }
+      return DecisionForest<T>({.trees = trees, .feature_count = data.w},
+                               optimization);
     }();
     const auto elapsed = std::chrono::steady_clock::now() - start;
     std::vector<double> out(data.n);
@@ -176,11 +174,7 @@ void Score(benchmark::State& state,
         unsigned n = std::min(batch, data.n - i);
         auto rows = std::span(data.rows).subspan(i * data.w, n * data.w);
         auto result = std::span(out).subspan(i, n);
-        if constexpr (std::is_same_v<Forest, DecisionForest<T>>) {
-          forest.predict(rows, n, data.w, result, mode);
-        } else {
-          forest.evaluate(rows, n, data.w, result, 1, false, false);
-        }
+        forest.predict(rows, n, data.w, result, mode);
       }
     };
     score();
@@ -206,7 +200,7 @@ void Score(benchmark::State& state,
     }
     const size_t evaluations = (data.n - first) * values.size();
     state.counters["shared_bytes"] = 0;
-    state.counters["bytes"] = sizeof(Forest) + forest.size_bytes();
+    state.counters["bytes"] = sizeof(forest) + forest.size_bytes();
     state.counters["build_ns"] =
         std::chrono::duration<double, std::nano>(elapsed).count();
     state.counters["time/row"] = benchmark::Counter(
@@ -228,12 +222,12 @@ void RegisterWideDomain() {
     for (unsigned batch : {1u, 256u}) {
       const auto prefix = std::string("wide_domain/") + name + "/";
       const auto suffix = "/" + std::to_string(batch);
-      benchmark::RegisterBenchmark((prefix + "public" + suffix).c_str(),
-                                   Score<double>, profile, batch,
-                                   Accumulation::Fast, domain);
-      benchmark::RegisterBenchmark((prefix + "compact" + suffix).c_str(),
-                                   Score<double, detail::CompactForest<double>>,
-                                   profile, batch, Accumulation::Fast, domain);
+      benchmark::RegisterBenchmark(
+          (prefix + "public" + suffix).c_str(), Score<double>, profile, batch,
+          Accumulation::Fast, domain, Optimization::Balanced);
+      benchmark::RegisterBenchmark(
+          (prefix + "scalar" + suffix).c_str(), Score<double>, profile, batch,
+          Accumulation::Fast, domain, Optimization::Scalar);
     }
   };
   add("ordinary", Domain::Ordinary);
@@ -245,22 +239,115 @@ void RegisterWideDomain() {
 template <class T>
 void RegisterSuite() {
   for (const auto& p : workloads::profiles) {
+    // Only wide exceeds 128 feature-kind pairs across the model: its 96
+    // sampled features are drawn separately for each tree from 1024 columns.
+    const auto optimization = std::string_view(p.name) == "wide"
+                                  ? Optimization::Scalar
+                                  : Optimization::Balanced;
     const std::string prefix =
-        std::string("suite/") + p.name + (sizeof(T) == 4 ? "/f32/" : "/f64/");
+        std::string("suite/") + p.name + (sizeof(T) == 4 ? "/f32/" : "/f64/") +
+        (optimization == Optimization::Scalar ? "scalar/" : "forest/");
     auto add = [&](const char* name, unsigned batch, Accumulation mode) {
       benchmark::RegisterBenchmark((prefix + name).c_str(), Score<T>, p, batch,
-                                   mode, Domain::Ordinary);
+                                   mode, Domain::Ordinary, optimization);
     };
-    add("forest/fast", 1024, Accumulation::Fast);
-    add("forest/accurate", 1024, Accumulation::Accurate);
-    add("forest/fast/1", 1, Accumulation::Fast);
+    add("fast", 1024, Accumulation::Fast);
+    add("accurate", 1024, Accumulation::Accurate);
+    add("fast/1", 1, Accumulation::Fast);
     if (p.leaves <= 32) {
-      add("forest/fast/100", 100, Accumulation::Fast);
+      add("fast/100", 100, Accumulation::Fast);
     }
   }
 }
 
+template <class T>
+void ScoreOblivious(benchmark::State& state,
+                    unsigned depth,
+                    unsigned batch,
+                    unsigned tree_count,
+                    unsigned cuts,
+                    bool strict_nan) {
+  std::mt19937 rng(23);
+  constexpr unsigned width = 28;
+  std::vector<T> input(width * batch);
+  for (auto& x : input) {
+    x = rng() % cuts;
+  }
+  if (strict_nan) {
+    for (size_t i = 0; i < input.size(); i += 31) {
+      input[i] = std::numeric_limits<T>::quiet_NaN();
+    }
+  }
+  std::vector<std::vector<ObliviousLevel<T>>> levels(tree_count);
+  std::vector<double> values(1u << depth);
+  for (unsigned i = 0; i < values.size(); ++i) {
+    values[i] = i;
+  }
+  std::vector<ObliviousTree<T>> trees;
+  std::vector<double> expected(batch), out(batch);
+  for (auto& tree : levels) {
+    for (unsigned i = 0; i < depth; ++i) {
+      const unsigned feature = rng() % width;
+      const unsigned cut = rng() % cuts;
+      // Tie strictness to the cut so each threshold has just one predicate.
+      tree.push_back(
+          {feature, T(cut),
+           strict_nan && (cut & 1) ? Comparison::Less : Comparison::LessEqual,
+           strict_nan && (cut & 2) ? MissingDirection::Right
+                                   : MissingDirection::Left});
+    }
+    trees.push_back({tree, values});
+    for (unsigned r = 0; r < batch; ++r) {
+      unsigned id = 0;
+      for (auto it = tree.rbegin(); it != tree.rend(); ++it) {
+        const T x = input[r * width + it->feature];
+        const bool right =
+            std::isnan(x) ? it->missing == MissingDirection::Right
+            : it->comparison == Comparison::Less ? x >= it->threshold
+                                                 : x > it->threshold;
+        id = 2 * id + right;
+      }
+      expected[r] += values[id];
+    }
+  }
+  const ObliviousForest<T> forest(trees);
+  forest.predict(input, batch, width, out);
+  if (out != expected) {
+    state.SkipWithError("Incorrect oblivious predictions");
+    return;
+  }
+  for (auto _ : state) {
+    forest.predict(input, batch, width, out);
+    benchmark::DoNotOptimize(out.data());
+    benchmark::ClobberMemory();
+  }
+  state.SetItemsProcessed(state.iterations() * batch);
+  state.counters["bytes"] = forest.size_bytes() + sizeof(forest);
+}
+
 const bool registered = [] {
+  for (unsigned depth : {5, 6, 8}) {
+    for (unsigned batch : {1, 256}) {
+      const auto name = "oblivious/f32/" + std::to_string(depth) + "/" +
+                        std::to_string(batch);
+      benchmark::RegisterBenchmark(name.c_str(), ScoreOblivious<float>, depth,
+                                   batch, 256u, 32u, false);
+    }
+  }
+  for (unsigned depth : {6, 8}) {
+    for (unsigned trees : {256, 1024}) {
+      for (unsigned cuts : {32, 128}) {
+        const auto suffix = std::to_string(depth) + "/" +
+                            std::to_string(trees) + "/" + std::to_string(cuts);
+        benchmark::RegisterBenchmark(("oblivious_bins/f32/" + suffix).c_str(),
+                                     ScoreOblivious<float>, depth, 256u, trees,
+                                     cuts, true);
+        benchmark::RegisterBenchmark(("oblivious_bins/f64/" + suffix).c_str(),
+                                     ScoreOblivious<double>, depth, 256u, trees,
+                                     cuts, true);
+      }
+    }
+  }
   RegisterSuite<float>();
   RegisterSuite<double>();
   RegisterWideDomain();

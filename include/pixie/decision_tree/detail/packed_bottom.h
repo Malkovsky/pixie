@@ -26,6 +26,7 @@ class PackedBottomForest {
   using Core = BottomUpForest<T>;
   using Byte = std::uint8_t;
   static constexpr unsigned kLeaves = Core::kLeaves;
+  static constexpr unsigned kInterleave = 8;
   struct Tile {
     std::size_t op, first_child;
     unsigned children;
@@ -33,6 +34,27 @@ class PackedBottomForest {
   std::vector<std::size_t> roots_;
   std::vector<Tile> tiles_;
   Core core_;
+  // Nonnegative children are tree-relative instructions. Negative children
+  // complement the tile-relative payload slot, including continuation holes.
+  struct Step {
+    std::int16_t child[2];
+    std::uint16_t cut, column;
+  };
+  std::vector<Step> steps_;
+
+  std::size_t tile_end(std::size_t tree) const {
+    return tree + 1 < roots_.size() ? roots_[tree + 1] : tiles_.size();
+  }
+
+  // A flat numerical bitmap starts with the inclusive rank prefix, followed
+  // by at least one zero interval and a separate NaN bit.
+  unsigned flat_cut(const typename Core::Op& op) const {
+    unsigned cut = 0;
+    while (core_.matches(op, cut + 1)) {
+      ++cut;
+    }
+    return cut;
+  }
 
  public:
   /// Compiles mixed splits and double payloads supplied in source leaf ID
@@ -43,10 +65,70 @@ class PackedBottomForest {
                      std::span<const std::vector<double>> values)
       : core_(compile(trees, values)) {}
 
+  bool hierarchical() const noexcept { return core_.hierarchical_; }
+
+  /// Optional numerical traversal index for forests with continuation tiles.
+  /// Leave the packed program in charge if any offset or cut would overflow.
+  void index_short_batches() {
+    if (!steps_.empty() || tiles_.size() == roots_.size() ||
+        roots_.size() < kInterleave ||
+        core_.ops_.size() > (16u << 20) / sizeof(Step)) {
+      return;
+    }
+    for (const auto& col : core_.columns_) {
+      if (col.cuts.empty() || col.cuts.size() > UINT16_MAX) {
+        return;
+      }
+    }
+    for (std::size_t i = 0; i < roots_.size(); ++i) {
+      // Each tile has fewer instructions than payload slots, so the slot
+      // bound also covers every nonnegative instruction offset.
+      if (tile_end(i) - roots_[i] > (INT16_MAX + 1u) / kLeaves) {
+        return;
+      }
+    }
+    steps_.reserve(core_.ops_.size());
+    for (std::size_t i = 0; i < roots_.size(); ++i) {
+      const auto root = roots_[i];
+      const auto end = tile_end(i);
+      for (auto j = root; j < end; ++j) {
+        const auto& tile = tiles_[j];
+        const auto count = core_.trees_[j].count;
+        auto child = [&](unsigned id) -> std::int16_t {
+          if (id >= kLeaves) {
+            return tile.op - tiles_[root].op + count - 1 - (id - kLeaves);
+          }
+          if (id < tile.children) {
+            return tiles_[tile.first_child + id].op - tiles_[root].op;
+          }
+          return ~int((j - root) * kLeaves + id);
+        };
+        for (auto n = count; n > 0; --n) {
+          const auto& op = core_.ops_[tile.op + n - 1];
+          const auto& col = core_.columns_[op.index()];
+          auto& step = steps_.emplace_back();
+          step.child[0] = child(op.left);
+          step.child[1] = child(op.right);
+          step.column = op.index();
+          if (core_.hierarchical_) {
+            const auto pred = core_.predicate(op);
+            step.cut = pred.key;
+            step.column += pred.nan_right * Core::kColumns;
+          } else {
+            step.cut = flat_cut(op);
+            if (!core_.matches(op, col.extent - 1)) {
+              step.column += Core::kColumns;
+            }
+          }
+        }
+      }
+    }
+  }
+
   /// Owned buffer capacity including tile routing, instructions and payloads.
   [[nodiscard]] std::size_t size_bytes() const noexcept {
     return core_.size_bytes() + roots_.capacity() * sizeof(std::size_t) +
-           tiles_.capacity() * sizeof(Tile);
+           tiles_.capacity() * sizeof(Tile) + steps_.capacity() * sizeof(Step);
   }
 
   /// Returns independent, prediction-equivalent trees and payloads in forest
@@ -59,7 +141,7 @@ class PackedBottomForest {
     std::vector<std::vector<double>> values(roots_.size());
     for (std::size_t i = 0; i < roots_.size(); ++i) {
       const auto root = roots_[i];
-      const auto end = i + 1 < roots_.size() ? roots_[i + 1] : tiles_.size();
+      const auto end = tile_end(i);
       const auto base = tiles_[root].op;
       const auto count =
           tiles_[end - 1].op + core_.trees_[end - 1].count - base;
@@ -125,12 +207,7 @@ class PackedBottomForest {
               }
             }
           } else {
-            // Numeric bitmaps contain a nonempty prefix ending at the cut,
-            // then at least one zero interval and a separate NaN bit.
-            unsigned cut = 0;
-            while (core_.matches(op, cut + 1)) {
-              ++cut;
-            }
+            const auto cut = flat_cut(op);
             split.threshold = col.cuts[cut].first;
             split.strict = !col.cuts[cut].second;
             split.nan_right = !core_.matches(op, col.extent - 1);
@@ -143,7 +220,8 @@ class PackedBottomForest {
 
   /// Writes one selected payload per tree in forest order without allocation.
   /// Spans must not overlap. Throws invalid_argument if row omits a source or
-  /// out.size() differs from the number of trees.
+  /// out.size() differs from the number of trees. Hierarchical digit planes
+  /// use the same stack space as in BottomUpForest::evaluate().
   void contributions(std::span<const T> row, std::span<double> out) const {
     if (row.size() < core_.width_ || out.size() != roots_.size()) {
       throw std::invalid_argument("Invalid packed contribution dimensions");
@@ -197,6 +275,13 @@ class PackedBottomForest {
         (count && width > rows.size() / count) ||
         rows.size() != count * width) {
       throw std::invalid_argument("Invalid packed bottom-up batch dimensions");
+    }
+    if (!steps_.empty() && count <= 8 && first == 0 && last == roots_.size()) {
+      for (auto& sum : out) {
+        sum = interleaved(rows.first(width));
+        rows = rows.subspan(width);
+      }
+      return;
     }
     std::fill(out.begin(), out.end(), 0.0);
     if (first == last) {
@@ -263,6 +348,46 @@ class PackedBottomForest {
   }
 
  private:
+  double interleaved(std::span<const T> row) const {
+    // Two copies let NaNs select either child without a per-node branch.
+    unsigned ranks[2 * Core::kColumns];
+    for (std::size_t j = 0; j < core_.columns_.size(); ++j) {
+      const auto& col = core_.columns_[j];
+      const auto rank = col.rank(row[col.source]);
+      ranks[j] = rank > col.cuts.size() ? 0 : rank;
+      ranks[j + Core::kColumns] = rank;
+    }
+    double sum = 0;
+    constexpr unsigned lanes = kInterleave;
+    for (std::size_t i = 0; i < roots_.size(); i += lanes) {
+      const auto live = std::min<std::size_t>(lanes, roots_.size() - i);
+      const Step* base[lanes];
+      int pos[lanes];
+      for (unsigned j = 0; j < lanes; ++j) {
+        const auto root = roots_[i + std::min<std::size_t>(j, live - 1)];
+        base[j] = steps_.data() + tiles_[root].op;
+        pos[j] = core_.trees_[root].count ? 0 : -1;
+      }
+      bool more;
+      do {
+        more = false;
+        for (unsigned j = 0; j < lanes; ++j) {
+          if (pos[j] >= 0) {
+            const auto& step = base[j][pos[j]];
+            pos[j] = step.child[ranks[step.column] > step.cut];
+            more |= pos[j] >= 0;
+          }
+        }
+      } while (more);
+      for (unsigned j = 0; j < live; ++j) {
+        const unsigned slot = ~pos[j];
+        sum +=
+            core_.trees_[roots_[i + j] + slot / kLeaves].values[slot % kLeaves];
+      }
+    }
+    return sum;
+  }
+
   template <class Rank>
   double payload(std::size_t index, const Rank* ranks) const {
     for (;;) {

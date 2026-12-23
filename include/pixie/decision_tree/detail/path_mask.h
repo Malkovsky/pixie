@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <bit>
 #include <cmath>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <map>
@@ -11,7 +12,7 @@
 #include <utility>
 #include <vector>
 
-#if defined(__AVX512F__) || defined(__AVX2__)
+#if defined(__AVX512F__) || defined(__AVX2__) || defined(__SSE2__)
 #include <immintrin.h>
 #endif
 
@@ -23,17 +24,20 @@ namespace pixie::decision_tree::detail {
 
 /// Single-row scoring for mixed trees with at most 32 leaves. Each feature
 /// bin stores one exclusion mask per tree. This favors forests that reuse
-/// thresholds and category IDs across trees.
+/// thresholds and category IDs across trees. Rows and thresholds use T;
+/// leaf values and sums use double.
+template <class T>
+  requires(std::same_as<T, float> || std::same_as<T, double>)
 class PathMaskForest {
   using Mask = std::uint32_t;
   struct Rule {
     std::size_t tree;
     Mask left;
-    const MixedSplit<double>* node;
+    const MixedSplit<T>* node;
   };
   using Groups = std::map<std::pair<std::uint32_t, bool>, std::vector<Rule>>;
   // Strict cuts precede inclusive cuts at the same threshold.
-  using Cut = std::pair<double, bool>;
+  using Cut = std::pair<T, bool>;
 
   struct Table {
     std::uint32_t feature;
@@ -46,25 +50,24 @@ class PathMaskForest {
     std::vector<Mask> masks;
 
     // One-based bin numbers. Zero means no left subtree is excluded.
-    std::size_t bin(double x) const {
+    std::size_t bin(T x) const {
       if (!categories.empty()) {
         if (nan_bin && std::isnan(x)) {
           return nan_bin;
         }
-        // Truncation maps (-1, 0) to category zero. Check before casting.
-        if (other_bin) {
-          return x > -1 && x < static_cast<double>(categories.size())
-                     ? categories[static_cast<std::uint32_t>(x)]
-                     : other_bin;
-        }
-        if (x > -1 && x < 0x1p32) {
+        // Truncation maps (-1, 0) to zero. Unlike UINT32_MAX, 2^32 is
+        // exact in both precisions. Compare IDs only as integers.
+        if (x > T(-1) && x < T(0x1p32)) {
           const auto id = static_cast<std::uint32_t>(x);
+          if (other_bin) {
+            return id < categories.size() ? categories[id] : other_bin;
+          }
           auto it = std::lower_bound(categories.begin(), categories.end(), id);
           if (it != categories.end() && *it == id) {
             return it - categories.begin() + 1;
           }
         }
-        return categories.size() + 1;
+        return other_bin ? other_bin : categories.size() + 1;
       }
       if (std::isnan(x)) {
         return has_nan_right ? cuts.size() + 1 : 0;
@@ -95,6 +98,14 @@ class PathMaskForest {
                                                _mm256_loadu_si256(in)));
     }
 #endif
+#if defined(__SSE2__) && !defined(__AVX512F__)
+    for (; i + 4 <= n; i += 4) {
+      auto* out = reinterpret_cast<__m128i*>(dst + i);
+      auto* in = reinterpret_cast<const __m128i*>(src + i);
+      const auto mask = _mm_or_si128(_mm_loadu_si128(out), _mm_loadu_si128(in));
+      _mm_storeu_si128(out, mask);
+    }
+#endif
     for (; i < n; ++i) {
       dst[i] |= src[i];
     }
@@ -106,7 +117,7 @@ class PathMaskForest {
   /// mismatched value counts, UINT32_MAX features or NaN numeric thresholds.
   /// Throws length_error for more than 31 splits or an oversized bin table.
   /// mask_bytes bounds the combined exclusion arrays, excluding dictionaries.
-  PathMaskForest(std::span<const std::vector<MixedSplit<double>>> trees,
+  PathMaskForest(std::span<const std::vector<MixedSplit<T>>> trees,
                  std::span<const std::vector<double>> leaf_values,
                  std::size_t mask_bytes = SIZE_MAX) {
     if (trees.size() != leaf_values.size()) {
@@ -128,7 +139,7 @@ class PathMaskForest {
     values_.reserve(total);
     for (std::size_t t = 0; t < count; ++t) {
       const auto& tree = trees[t];
-      std::vector<NumericSplit<double>> splits;
+      std::vector<NumericSplit<T>> splits;
       splits.reserve(tree.size());
       for (const auto& [split, categories] : tree) {
         if (split.feature == UINT32_MAX) {
@@ -139,7 +150,7 @@ class PathMaskForest {
           s.threshold = 0;
         }
       }
-      width_ = std::max(width_, Validate<double>(splits));
+      width_ = std::max(width_, Validate<T>(splits));
       offsets_.push_back(values_.size());
       auto visit = [&](auto& self, std::int32_t i) -> Mask {
         if (i < 0) {
@@ -256,42 +267,16 @@ class PathMaskForest {
     return bytes;
   }
 
-  // failed must be 64-byte aligned. Each bin has count lanes, of which
-  // this call combines [base, base + n).
-  static void combine(std::span<const Table> tables,
-                      std::span<const double> row,
-                      std::size_t count,
-                      std::size_t base,
-                      std::size_t n,
-                      Mask* failed) {
-    std::fill_n(failed, n, 0);
 #if defined(__AVX2__) && !defined(__AVX512F__)
-    const Mask* sources[32];
-    std::size_t used = 0;
-#endif
-    for (const auto& table : tables) {
-      const auto bin = table.bin(row[table.feature]);
-      if (bin != 0) {
-        const auto* src = table.masks.data() + (bin - 1) * count + base;
-#if defined(__AVX2__) && !defined(__AVX512F__)
-        if (n >= 32 && used < 32) {
-          sources[used++] = src;
-          continue;
-        }
-#endif
-        exclude(failed, src, n);
-      }
-    }
-#if defined(__AVX2__) && !defined(__AVX512F__)
-    // Reuse four accumulators across bins. Include any sources already
-    // merged above when the row exceeded the bounded pointer buffer.
+  static void reduce_bins(Mask* failed,
+                          const Mask* const* sources,
+                          std::size_t used,
+                          std::size_t n) {
+    // Only the tail needs a separate zero fill.
     std::size_t k = 0;
     for (; k + 32 <= n; k += 32) {
       auto* out = reinterpret_cast<__m256i*>(failed + k);
-      __m256i masks[4];
-      for (int i = 0; i < 4; ++i) {
-        masks[i] = _mm256_load_si256(out + i);
-      }
+      __m256i masks[4]{};
       for (std::size_t j = 0; j < used; ++j) {
         const auto* in = reinterpret_cast<const __m256i*>(sources[j] + k);
         for (int i = 0; i < 4; ++i) {
@@ -303,9 +288,48 @@ class PathMaskForest {
       }
     }
     if (k != n) {
+      std::fill_n(failed + k, n - k, 0);
       for (std::size_t j = 0; j < used; ++j) {
         exclude(failed + k, sources[j] + k, n - k);
       }
+    }
+  }
+#endif
+
+  // failed must be 64-byte aligned. Each bin has count lanes, of which
+  // this call combines [base, base + n).
+  static void combine(std::span<const Table> tables,
+                      std::span<const T> row,
+                      std::size_t count,
+                      std::size_t base,
+                      std::size_t n,
+                      Mask* failed) {
+#if defined(__AVX2__) && !defined(__AVX512F__)
+    constexpr std::size_t capacity = 32;
+    const Mask* sources[capacity];
+    std::size_t used = 0;
+#else
+    std::fill_n(failed, n, 0);
+#endif
+    for (const auto& table : tables) {
+      const auto bin = table.bin(row[table.feature]);
+      if (bin != 0) {
+        const auto* src = table.masks.data() + (bin - 1) * count + base;
+#if defined(__AVX2__) && !defined(__AVX512F__)
+        if (used < capacity) {
+          sources[used++] = src;
+          if (used == capacity) {
+            reduce_bins(failed, sources, used, n);
+          }
+          continue;
+        }
+#endif
+        exclude(failed, src, n);
+      }
+    }
+#if defined(__AVX2__) && !defined(__AVX512F__)
+    if (used < capacity) {
+      reduce_bins(failed, sources, used, n);
     }
 #endif
   }
@@ -320,7 +344,7 @@ class PathMaskForest {
 
   /// Returns the raw sum in input tree order, or zero for an empty forest.
   /// Borrows row only for this call. Throws invalid_argument for a short row.
-  double evaluate(std::span<const double> row) const {
+  double evaluate(std::span<const T> row) const {
     double sum = 0;
     visit(row, [&](double value) { sum += value; });
     return sum;
@@ -329,7 +353,7 @@ class PathMaskForest {
   /// Calls emit once per selected payload, in tree order. Borrows row only
   /// for this call and throws invalid_argument for a short row.
   template <class Emit>
-  void visit(std::span<const double> row, Emit emit) const {
+  void visit(std::span<const T> row, Emit emit) const {
     if (row.size() < width_) {
       throw std::invalid_argument("Short input row");
     }

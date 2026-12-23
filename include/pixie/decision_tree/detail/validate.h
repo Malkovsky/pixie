@@ -59,8 +59,7 @@ std::size_t Validate(std::span<const NumericSplit<T>> splits) {
     visited[i] = true;
     ++count;
     const auto& s = splits[i];
-    if (s.feature == std::numeric_limits<std::size_t>::max() ||
-        std::isnan(s.threshold)) {
+    if (s.feature == UINT32_MAX || std::isnan(s.threshold)) {
       throw std::invalid_argument("Invalid feature index or NaN threshold");
     }
     width = std::max(width, std::size_t{s.feature} + 1);

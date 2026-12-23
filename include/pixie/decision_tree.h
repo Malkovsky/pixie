@@ -82,7 +82,10 @@ enum class Optimization : std::uint8_t {
   Balanced,
   /// Skip the additional index to save memory. Single-row prediction still
   /// works.
-  Throughput
+  Throughput,
+  /// Explicitly use scalar traversal, including for vector-valued leaves and
+  /// models exceeding packed program limits. Never selected automatically.
+  Scalar
 };
 
 /// Select fast summation or higher accuracy when combining tree scores.

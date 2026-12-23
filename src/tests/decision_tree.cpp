@@ -65,7 +65,7 @@ TEST(DecisionTreeScores, PathMaskSourceOverflow) {
     for (unsigned i = 0; i < count; ++i) {
       trees[i].push_back({{i, 0.0, -1, -2}, {0, 2, 3}});
     }
-    const PathMaskForest paths(trees, values);
+    const PathMaskForest<double> paths(trees, values);
     for (unsigned i = 0; i < count; ++i) {
       row[i] = 1.5;
       EXPECT_EQ(paths.evaluate(row), double(count) - 2 * (i + 1));
@@ -106,7 +106,7 @@ TEST(DecisionTreeScores, MixedShapesAndTails) {
       }
     }
     const BottomUpForest<double> batch(trees, values);
-    const PathMaskForest paths(trees, values);
+    const PathMaskForest<double> paths(trees, values);
     const std::array<double, 15> domain{NAN,
                                         -INFINITY,
                                         INFINITY,
@@ -143,7 +143,8 @@ TEST(DecisionTreeScores, MixedShapesAndTails) {
     values.back().pop_back();
     EXPECT_THROW((BottomUpForest<double>(trees, values)),
                  std::invalid_argument);
-    EXPECT_THROW((PathMaskForest(trees, values)), std::invalid_argument);
+    EXPECT_THROW((PathMaskForest<double>(trees, values)),
+                 std::invalid_argument);
   }
 }
 
@@ -224,23 +225,90 @@ TYPED_TEST(ForestTest, WideBottomDomains) {
 TEST(DecisionTreeScores, RepresentationLimits) {
   std::vector<std::vector<MixedSplit<double>>> trees(1);
   std::vector<std::vector<double>> values;
-  EXPECT_THROW(PathMaskForest(trees, values), std::invalid_argument);
+  EXPECT_THROW(PathMaskForest<double>(trees, values), std::invalid_argument);
   EXPECT_THROW(BottomUpForest<double>(trees, values), std::invalid_argument);
   EXPECT_THROW(PackedBottomForest<double>(trees, values),
                std::invalid_argument);
 
   values = {{1, 2}};
   trees.front().push_back({{UINT32_MAX, 0, -1, -2}, {}});
-  EXPECT_THROW(PathMaskForest(trees, values), std::invalid_argument);
+  EXPECT_THROW(PathMaskForest<double>(trees, values), std::invalid_argument);
   EXPECT_THROW(BottomUpForest<double>(trees, values), std::invalid_argument);
   trees.front().front().split.feature = 0;
-  EXPECT_THROW(PathMaskForest(trees, values, 0), std::length_error);
-  trees.resize(65, trees.front());
-  values.resize(65, values.front());
-  for (unsigned i = 0; i < trees.size(); ++i) {
-    trees[i][0].split.feature = i;
+  EXPECT_THROW(PathMaskForest<double>(trees, values, 0), std::length_error);
+}
+
+TYPED_TEST(ForestTest, BottomUpColumnLimit) {
+  using T = TypeParam;
+  constexpr unsigned width = 128, count = 65;
+  std::vector<std::vector<MixedSplit<T>>> trees(width);
+  std::vector<std::vector<double>> values(width, {0, 1});
+  for (unsigned i = 0; i < width; ++i) {
+    trees[i].push_back({{i, 0, -1, -2}, {}});
   }
-  EXPECT_THROW(BottomUpForest<double>(trees, values), std::length_error);
+  trees[127][0].split.nan_right = true;
+  std::vector<T> rows(count * width);
+  for (unsigned i = 0; i < count; ++i) {
+    rows[i * width] = T(510 + i % 5);
+    rows[i * width + 126] = i == 0 ? NAN : T((i * 7) % 37);
+    rows[i * width + 127] = i % 2 ? -1 : NAN;
+  }
+
+  // Force hierarchical encoding without changing the last two column IDs.
+  for (unsigned categories : {0, 513}) {
+    for (unsigned id = 0; id < categories; ++id) {
+      trees[0][0].categories.push_back(id);
+    }
+    SCOPED_TRACE(categories);
+    const PackedBottomForest<T> packed(trees, values);
+    const auto [model, payloads] = packed.export_model();
+    std::vector<double> dense(count), out(count), parts(width);
+    BottomUpForest<T>(trees, values).evaluate(rows, count, width, dense);
+    packed.evaluate(rows, count, width, out);
+    packed.contributions(std::span(rows).first(width), parts);
+    EXPECT_EQ(parts[126], 0);
+    EXPECT_EQ(parts[127], 1);
+    for (unsigned i = 0; i < count; ++i) {
+      auto row = std::span(rows).subspan(i * width, width);
+      const auto expected = SourceScore<T>(trees, values, row);
+      EXPECT_EQ(dense[i], expected);
+      EXPECT_EQ(out[i], expected);
+      EXPECT_EQ(SourceScore<T>(model, payloads, row), expected);
+    }
+
+    auto check_batches = [&](const PackedBottomForest<T>& forest) {
+      SCOPED_TRACE(trees.size());
+      for (size_t n : {15, 16, 17, 31, 32, 33}) {
+        std::vector<double> result(n, NAN);
+        forest.evaluate(std::span(rows).first(n * width), n, width, result);
+        for (size_t i = 0; i < n; ++i) {
+          const auto row = std::span(rows).subspan(i * width, width);
+          ASSERT_EQ(result[i], SourceScore<T>(trees, values, row))
+              << "n=" << n << " row=" << i;
+        }
+      }
+    };
+    check_batches(packed);
+
+    // A full tile routes only some lanes to the final column in a partial tile.
+    auto& spine = trees.emplace_back();
+    auto& scores = values.emplace_back();
+    for (int i = 0; i < 31; ++i) {
+      spine.push_back({{126, T(i), ~i, i + 1}, {}});
+      scores.push_back(2 * i);
+    }
+    spine.push_back({{127, 0, ~31, ~32, false, true}, {}});
+    scores.insert(scores.end(), {62, 64});
+    check_batches(PackedBottomForest<T>(trees, values));
+    trees.pop_back();
+    values.pop_back();
+  }
+
+  // Numeric source 0 is distinct from categorical source 0.
+  trees.push_back({{{0, 0, -1, -2}, {}}});
+  values.push_back({0, 1});
+  EXPECT_THROW(BottomUpForest<T>(trees, values), std::length_error);
+  EXPECT_THROW(PackedBottomForest<T>(trees, values), std::length_error);
 }
 
 TYPED_TEST(ForestTest, PackedMixedTilesAndTails) {
@@ -257,7 +325,7 @@ TYPED_TEST(ForestTest, PackedMixedTilesAndTails) {
   values.back().push_back(33);
   EXPECT_THROW(BottomUpForest<T>(trees, values), std::length_error);
   if constexpr (std::is_same_v<T, double>) {
-    EXPECT_THROW(PathMaskForest(trees, values), std::length_error);
+    EXPECT_THROW(PathMaskForest<double>(trees, values), std::length_error);
   }
 
   std::mt19937 rng(481);

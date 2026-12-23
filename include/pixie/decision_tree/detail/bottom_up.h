@@ -21,6 +21,9 @@
 #include <limits>
 
 #include "pixie/decision_tree/detail/cohort.h"
+#if defined(__AVX512F__) && defined(__AVX512BW__)
+#include "pixie/decision_tree/detail/hybrid_search.h"
+#endif
 #include "pixie/decision_tree/detail/validate.h"
 
 namespace pixie::decision_tree::detail {
@@ -40,7 +43,7 @@ class BottomUpForest {
   static_assert(std::is_same_v<T, float> || std::is_same_v<T, double>);
   using Byte = std::uint8_t;
   using Cut = std::pair<T, bool>;  // threshold, inclusive
-  static constexpr unsigned kColumns = 64;
+  static constexpr unsigned kColumns = 128;
   static constexpr unsigned kLeaves = 32;
 
   struct Column : detail::cohort::Column<T> {
@@ -49,6 +52,9 @@ class BottomUpForest {
     unsigned extent = 0;
     unsigned plane = 0;
     bool nan_bin = false;
+#if defined(__AVX512F__) && defined(__AVX512BW__)
+    HybridSearch<T> search;
+#endif
 
     unsigned rank(T x) const {
       if (cuts.empty()) {
@@ -74,7 +80,7 @@ class BottomUpForest {
 
   struct Op {
     // Flat programs store a bitmap byte offset. Hierarchical programs store
-    // a bitmap root or cut index and use bit 6 of column for numeric NaN-right.
+    // a bitmap root or cut index and use bit 7 of column for numeric NaN-right.
     Byte left, right, column, high;
     std::uint16_t low;
     unsigned offset() const { return (unsigned(high) << 16) | low; }
@@ -100,7 +106,7 @@ class BottomUpForest {
   /// Copies trees and their payloads in original leaf ID order. An empty tree
   /// has one payload. Throws invalid_argument for invalid NumericSplit
   /// topology, mismatched sizes, UINT32_MAX features or NaN numerical
-  /// thresholds. Throws length_error above 32 leaves per tree, 64 (source,
+  /// thresholds. Throws length_error above 32 leaves per tree, 128 (source,
   /// kind) pairs or 24-bit offsets (flat bitmap bytes, hierarchical bitmap
   /// roots or numeric cut indices). Categories accept all uint32 IDs. Only
   /// category_nan_left affects routing of NaNs at categorical splits.
@@ -179,6 +185,19 @@ class BottomUpForest {
         }
         wide_ |= col.extent > 32;
       }
+#if defined(__AVX512F__) && defined(__AVX512BW__)
+      for (auto& col : columns_) {
+#if !defined(__AVX512VBMI__)
+        // Wide bitmaps use the AVX2 path without byte permutations.
+        if (wide_) {
+          break;
+        }
+#endif
+        if (!col.cuts.empty() && col.cuts.size() <= 254) {
+          col.search.prepare(col);
+        }
+      }
+#endif
     }
 
     // Narrow bitmaps broadcast a word. Wide bitmaps need only the bytes
@@ -283,6 +302,9 @@ class BottomUpForest {
     for (const auto& col : columns_) {
       bytes += col.cuts.capacity() * sizeof(Cut);
       bytes += col.ids.capacity() * sizeof(std::uint32_t);
+#if defined(__AVX512F__) && defined(__AVX512BW__)
+      bytes += col.search.size_bytes();
+#endif
     }
     return bytes;
   }
@@ -291,8 +313,9 @@ class BottomUpForest {
   /// forest. Reads exactly count * width row-major elements. Spans must not
   /// overlap and are not retained. Throws invalid_argument for missing
   /// features, incorrect input size or out.size() != count. No allocation.
-  /// The wide AVX2 kernel uses about 96 KiB of stack for a 256-row block.
-  /// Hierarchical programs reserve 80 KiB of stack for digit planes.
+  /// For 256 rows, flat input and slot arrays use about 176 KiB of stack
+  /// on wide AVX2 and 80 KiB on narrow AVX2 or AVX-512. Hierarchical digit
+  /// planes use 10 KiB (scalar), 20 KiB (AVX2) or 40 KiB (AVX-512BW).
   void evaluate(std::span<const T> rows,
                 std::size_t count,
                 std::size_t width,
@@ -371,8 +394,7 @@ class BottomUpForest {
       auto select = [&](const Op* ops, unsigned count, std::uint64_t live) {
         for (unsigned i = 0; i < count; ++i) {
           const auto& op = ops[i];
-          const auto right =
-              predicate(op).rights(bins, nullptr, 0, n, live, maps_.data());
+          const auto right = predicate(op).rights(bins, live, maps_.data());
           slots[kLeaves + i] =
               ExitIds::Blend(right, slots[op.left], slots[op.right]);
         }
@@ -398,9 +420,11 @@ class BottomUpForest {
 #elif defined(__AVX2__)
     add256<Masked>(exits.ids, values, dst, active);
 #else
+    Byte ids[detail::cohort::lanes];
+    std::memcpy(ids, &exits.ids, sizeof(ids));
     while (active) {
       const auto i = std::countr_zero(active);
-      dst[i] += values[exits.ids[i]];
+      dst[i] += values[ids[i]];
       active &= active - 1;
     }
 #endif
@@ -423,7 +447,7 @@ class BottomUpForest {
     unsigned id = count ? kLeaves + count - 1 : 0;
     while (id >= kLeaves) {
       const auto& op = ops[id - kLeaves];
-      id = matches(op, ranks[op.column]) ? op.left : op.right;
+      id = matches(op, ranks[op.index()]) ? op.left : op.right;
     }
     return id;
   }
@@ -638,7 +662,7 @@ class BottomUpForest {
         bitmap[0] = _mm256_set1_epi32(word);
       }
       for (unsigned g = 0; g < groups; ++g) {
-        const auto& x = input[op->column][g];
+        const auto& x = input[op->index()][g];
         auto selected = _mm256_shuffle_epi8(bitmap[0], x.byte[0]);
         if constexpr (Wide) {
           const auto b = _mm256_shuffle_epi8(bitmap[1], x.byte[1]);
@@ -710,8 +734,8 @@ class BottomUpForest {
                         std::span<double> out,
                         Program program) const {
     std::size_t pos = 0;
-    if (out.size() >= 256) {
-      pos = avx2_blocks<Wide, 8>(rows, width, out, program);
+    if (out.size() >= 128) {
+      pos = avx2_blocks<Wide, 4>(rows, width, out, program);
     }
     if (out.size() - pos >= 64) {
       pos += avx2_blocks<Wide, 2>(rows.subspan(pos * width), width,
@@ -726,49 +750,6 @@ class BottomUpForest {
 #endif
 
 #if defined(__AVX512BW__)
-  // Count crossed boundaries across a full sample group. Each threshold is
-  // shared by eight independent vectors, avoiding per-row binary searches.
-  static void numerical_group(const Column& col,
-                              const T* x,
-                              std::size_t width,
-                              Byte* byte,
-                              Byte* bit) {
-    const auto stride =
-        _mm512_set_epi64(7 * width, 6 * width, 5 * width, 4 * width, 3 * width,
-                         2 * width, width, 0);
-    __m512d samples[8];
-    __m512i ranks[8];
-    for (unsigned j = 0; j < 8; ++j) {
-      const T* base = x + 8 * j * width;
-      if constexpr (sizeof(T) == 8) {
-        samples[j] = _mm512_i64gather_pd(stride, base, 8);
-      } else {
-        samples[j] = _mm512_cvtps_pd(_mm512_i64gather_ps(stride, base, 4));
-      }
-      ranks[j] = _mm512_setzero_si512();
-    }
-    for (auto [threshold, inclusive] : col.cuts) {
-      auto cut = _mm512_set1_pd(threshold);
-      for (unsigned j = 0; j < 8; ++j) {
-        auto crossed = inclusive
-                           ? _mm512_cmp_pd_mask(samples[j], cut, _CMP_GT_OQ)
-                           : _mm512_cmp_pd_mask(samples[j], cut, _CMP_GE_OQ);
-        ranks[j] = _mm512_mask_add_epi64(ranks[j], crossed, ranks[j],
-                                         _mm512_set1_epi64(1));
-      }
-    }
-    for (unsigned j = 0; j < 8; ++j) {
-      auto nan = _mm512_cmp_pd_mask(samples[j], samples[j], _CMP_UNORD_Q);
-      auto rank = _mm512_mask_set1_epi64(ranks[j], nan, col.extent - 1);
-      auto one_hot = _mm512_sllv_epi64(
-          _mm512_set1_epi64(1), _mm512_and_si512(rank, _mm512_set1_epi64(7)));
-      _mm_storel_epi64(reinterpret_cast<__m128i*>(byte + 8 * j),
-                       _mm512_cvtepi64_epi8(_mm512_srli_epi64(rank, 3)));
-      _mm_storel_epi64(reinterpret_cast<__m128i*>(bit + 8 * j),
-                       _mm512_cvtepi64_epi8(one_hot));
-    }
-  }
-
   // Two 16-way permutations, selected by bit 4 of each leaf ID.
   template <int I, bool Masked = false>
   static void add(__m512i ids,
@@ -820,20 +801,30 @@ class BottomUpForest {
                          const T* x,
                          std::size_t width,
                          unsigned lanes) {
+#if defined(__AVX512F__)
+    if (lanes == 64 && !col.search.empty()) {
+      alignas(64) Byte ranks[64];
+      col.search.encode(x, width, ranks);
+      // Only the NaN sentinel (255) can exceed the last bitmap rank.
+      const auto rank = _mm512_min_epu8(_mm512_load_si512(ranks),
+                                        _mm512_set1_epi8(col.extent - 1));
+      const auto byte =
+          _mm512_and_si512(_mm512_srli_epi16(rank, 3), _mm512_set1_epi8(31));
+      const auto powers = _mm512_set1_epi64(0x8040201008040201ULL);
+      const auto index = _mm512_and_si512(rank, _mm512_set1_epi8(7));
+      return {byte, _mm512_shuffle_epi8(powers, index)};
+    }
+#endif
     alignas(64) Byte byte[64], bit[64];
-    if (lanes == 64 && !col.cuts.empty() && col.cuts.size() <= 32) {
-      numerical_group(col, x, width, byte, bit);
-    } else {
-      if (lanes < 64) {
-        // Unused lanes always take the right branch and never reach out.
-        std::fill_n(byte, 64, 0);
-        std::fill_n(bit, 64, 0);
-      }
-      for (unsigned i = 0; i < lanes; ++i) {
-        const auto rank = col.rank(x[i * width]);
-        byte[i] = rank / 8;
-        bit[i] = rank < 512 ? 1u << (rank % 8) : 0;
-      }
+    if (lanes < 64) {
+      // Unused lanes always take the right branch and never reach out.
+      std::fill_n(byte, 64, 0);
+      std::fill_n(bit, 64, 0);
+    }
+    for (unsigned i = 0; i < lanes; ++i) {
+      const auto rank = col.rank(x[i * width]);
+      byte[i] = rank / 8;
+      bit[i] = rank < 512 ? 1u << (rank % 8) : 0;
     }
     return {_mm512_load_si512(byte), _mm512_load_si512(bit)};
   }
@@ -854,7 +845,7 @@ class BottomUpForest {
         bitmap = _mm512_set1_epi32(word);
       }
       for (unsigned g = 0; g < groups; ++g) {
-        const auto& x = input[op->column][g];
+        const auto& x = input[op->index()][g];
 #if defined(__AVX512VBMI__)
         const auto selected = Wide ? _mm512_permutexvar_epi8(x.byte, bitmap)
                                    : _mm512_shuffle_epi8(bitmap, x.byte);
