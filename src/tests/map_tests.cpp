@@ -157,14 +157,12 @@ void random(std::mt19937_64& rng) {
   }
 }
 
-using MapImpls = testing::Types<
 #ifdef PIXIE_TPHT_SUPPORT
-    pixie::Tpht<true, false>,
-    pixie::Tpht<false, false>,
-    pixie::Tpht<true, true>,
-    pixie::Tpht<false, true>
-#endif
-    >;
+
+using MapImpls = testing::Types<pixie::Tpht<true, false>,
+                                pixie::Tpht<false, false>,
+                                pixie::Tpht<true, true>,
+                                pixie::Tpht<false, true>>;
 
 TYPED_TEST_SUITE(MapTest, MapImpls);
 
@@ -179,3 +177,4 @@ TYPED_TEST(MapTest, Random) {
 TYPED_TEST(MapTest, Multiple) {
   multiple<TypeParam>();
 }
+#endif
