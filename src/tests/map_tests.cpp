@@ -1,8 +1,8 @@
+#include <random>
+
 #include <gtest/gtest.h>
 #include <pixie/map.h>
 #include <pixie/map/implementations.h>
-
-#include "../benchmarks/shifted_query_pool.h"
 
 static constexpr uint64_t kSeed = 42;
 
@@ -53,7 +53,6 @@ void smoke() {
 template <typename T>
 void multiple() {
   T map, map2;
-  printf("goooo\n");
   uint64_t val = 239;
   map.put(1, 103);
   map.put(2, 102);
@@ -70,9 +69,7 @@ void multiple() {
   EXPECT_TRUE(map2.get(3, &val));
   EXPECT_EQ(val, 103);
   map = T(16);
-  printf("lol\n");
   map.put(5, 105);
-  printf("kek\n");
   map.put(6, 106);
   EXPECT_FALSE(map.get(1, &val));
   EXPECT_FALSE(map.get(2, &val));
@@ -83,7 +80,6 @@ void multiple() {
   EXPECT_TRUE(map.get(6, &val));
   EXPECT_EQ(val, 106);
   EXPECT_TRUE(map2.get(3, &val));
-  printf("the end\n");
 }
 
 template <typename T>
@@ -166,9 +162,9 @@ using MapImpls = testing::Types<
     pixie::Tpht<true, false>,
     pixie::Tpht<false, false>,
     pixie::Tpht<true, true>,
-    pixie::Tpht<false, true>,
+    pixie::Tpht<false, true>
 #endif
-    pixie::UnorderedMap<uint64_t, uint64_t>>;
+    >;
 
 TYPED_TEST_SUITE(MapTest, MapImpls);
 

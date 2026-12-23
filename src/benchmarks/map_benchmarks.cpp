@@ -1,5 +1,6 @@
 #include <benchmark/benchmark.h>
 #include <pixie/map/implementations.h>
+#include "map/unordered_map.h"
 
 #include <chrono>
 #include <random>

@@ -150,12 +150,12 @@ if (PIXIE_THIRD_PARTY_BACKENDS)
     include(CheckCXXSourceCompiles)
     # Recheck when the compiler flags change.
     unset(PIXIE_RANK_SELECT_HAS_BMI CACHE)
-#     check_cxx_source_compiles("
-#         #if !defined(__BMI__) || !defined(__BMI2__)
-#         #error Rank/select comparisons require BMI and BMI2
-#         #endif
-#         int main() { return 0; }
-#     " PIXIE_RANK_SELECT_HAS_BMI)
+    check_cxx_source_compiles("
+        #if !defined(__BMI__) || !defined(__BMI2__)
+        #error Rank/select comparisons require BMI and BMI2
+        #endif
+        int main() { return 0; }
+    " PIXIE_RANK_SELECT_HAS_BMI)
     if (PIXIE_RANK_SELECT_HAS_BMI)
         # Upstream's CMake project builds its standalone research harness. Fetch
         # only the sources; Pixie's adapter supplies the required global state.
@@ -467,7 +467,7 @@ if (PIXIE_TESTS)
     add_executable(map_tests src/tests/map_tests.cpp)
     target_include_directories(map_tests PUBLIC include)
     target_link_libraries(map_tests gtest gtest_main ${PIXIE_DIAGNOSTICS_LIBS})
-    if (PIXIE_TPHT_SUPPORT)
+    if (PIXIE_THIRD_PARTY_BACKENDS)
         target_link_libraries(map_tests tpht)
     endif ()
 

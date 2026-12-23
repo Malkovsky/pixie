@@ -5,7 +5,7 @@
 
 namespace pixie {
 template <bool Fixed, bool Flattened>
-class Tpht : public MapMutBase<uint64_t, uint64_t, Tpht<Fixed, Flattened>> {
+class Tpht : public MutableMapBase<uint64_t, uint64_t, Tpht<Fixed, Flattened>> {
  public:
   Tpht(std::size_t capacity) {
     if constexpr (Flattened) {
@@ -27,7 +27,7 @@ class Tpht : public MapMutBase<uint64_t, uint64_t, Tpht<Fixed, Flattened>> {
 
   Tpht operator=(const Tpht<Fixed, Flattened>& other) = delete;
 
-  Tpht(Tpht<Fixed, Flattened>&& other) : inner(other.inner) {}
+  Tpht(Tpht<Fixed, Flattened>&& other) { swap(*this, other); }
 
   void operator=(Tpht<Fixed, Flattened>&& other) { swap(*this, other); }
 
