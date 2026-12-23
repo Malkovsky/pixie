@@ -1,8 +1,8 @@
-#include <random>
-
 #include <gtest/gtest.h>
 #include <pixie/map.h>
 #include <pixie/map/implementations.h>
+
+#include <random>
 
 static constexpr uint64_t kSeed = 42;
 

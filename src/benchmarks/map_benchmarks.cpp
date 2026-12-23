@@ -1,9 +1,10 @@
 #include <benchmark/benchmark.h>
 #include <pixie/map/implementations.h>
-#include "map/unordered_map.h"
 
 #include <chrono>
 #include <random>
+
+#include "map/unordered_map.h"
 
 const size_t kIterationBatch = 1 << 10;
 
