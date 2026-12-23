@@ -78,7 +78,9 @@ struct ForestDescriptor {
 
 /// Construction and deserialization policy. Never serialized.
 enum class Optimization : std::uint8_t {
-  /// Allow an additional index for short batches on eligible models.
+  /// Allow an additional index for short batches on eligible models. Each
+  /// output channel has its own 16 MiB limit on mask or traversal entries.
+  /// This is not a bound on total model storage. Use Throughput to skip them.
   Balanced,
   /// Skip the additional index to save memory. Single-row prediction still
   /// works.

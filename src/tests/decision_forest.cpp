@@ -12,6 +12,7 @@
 #include <ranges>
 #include <span>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 namespace pixie::decision_tree {
@@ -39,8 +40,11 @@ TEST(ObliviousPrediction, PaddedLevelsAndRowBoundaries) {
       for (unsigned i = 0; i < leaves.size(); ++i) {
         leaves[i] = i;
       }
+      // The final tree is unpaired on the two-tree SIMD path.
       const ObliviousTree<float> trees[] = {
-          {levels, leaves, -2}, {{}, std::span(leaves).subspan(1, 1)}};
+          {levels, leaves, -3},
+          {{}, std::span(leaves).subspan(1, 1)},
+          {levels, leaves, 1}};
       const ObliviousForest<float> forest(trees, 3, 0.5);
       std::vector<float> input(79 * width);
       const float probes[] = {INFINITY, NAN, -INFINITY, 0, 1, 3, 6, 9};
@@ -48,6 +52,9 @@ TEST(ObliviousPrediction, PaddedLevelsAndRowBoundaries) {
         input[i] = probes[(i + i / width) % 8];
       }
       std::vector<double> out(79);
+      const ObliviousForest<float> unscaled(trees);
+      std::vector<double> raw(79);
+      unscaled.predict(input, 79, width, raw);
       forest.predict(input, 79, width, out);
       for (unsigned r = 0; r < 79; ++r) {
         unsigned id = 0;
@@ -57,6 +64,7 @@ TEST(ObliviousPrediction, PaddedLevelsAndRowBoundaries) {
           }
         }
         ASSERT_EQ(out[r], 3.5 - id);
+        ASSERT_EQ(raw[r], 1.0 - 2.0 * id);
         ASSERT_EQ(forest.predict(std::span(input).subspan(r * width, width)),
                   out[r]);
       }
@@ -100,8 +108,40 @@ TYPED_TEST(DecisionForestTest, ObliviousLevelOrderAndTails) {
   EXPECT_THROW((void)forest.predict({}), std::invalid_argument);
   levels[0].comparison = Comparison::In;
   EXPECT_THROW((ObliviousForest<T>{trees}), std::invalid_argument);
+  levels[0] = {UINT32_MAX, 0};
+  EXPECT_THROW((ObliviousForest<T>{trees}), std::invalid_argument);
+  levels[0] = {0, NAN};
+  EXPECT_THROW((ObliviousForest<T>{trees}), std::invalid_argument);
+  levels[0] = {0, 0, Comparison::Less, static_cast<MissingDirection>(255)};
+  EXPECT_THROW((ObliviousForest<T>{trees}), std::invalid_argument);
+  levels[0] = {0, 0};
+  const std::array<ObliviousLevel<T>, std::numeric_limits<size_t>::digits>
+      deep{};
+  const ObliviousTree<T> overflow[] = {{deep, constant}};
+  EXPECT_THROW((ObliviousForest<T>{overflow}), std::invalid_argument);
   const ObliviousTree<T> bad[] = {{levels, constant}};
   EXPECT_THROW((ObliviousForest<T>{bad}), std::invalid_argument);
+}
+
+TYPED_TEST(DecisionForestTest, ObliviousBinningLimitsPreserveScale) {
+  using T = TypeParam;
+  for (auto [depth, width] :
+       {std::pair{0u, 0u}, {8u, 32u}, {8u, 128u}, {8u, 129u}, {9u, 1u}}) {
+    std::vector<ObliviousLevel<T>> levels(depth);
+    for (auto& level : levels) {
+      level = {width - 1, 0};
+    }
+    std::vector<double> leaves(1u << depth, 1);
+    leaves.back() = 2;
+    std::vector<ObliviousTree<T>> trees(257, {levels, leaves});
+    const ObliviousForest<T> forest(trees, 0, 0.5);
+    std::vector<T> input(81 * width, 1);
+    std::array<double, 81> out;
+    forest.predict(input, out.size(), width, out);
+    for (double score : out) {
+      EXPECT_EQ(score, 257);
+    }
+  }
 }
 
 TYPED_TEST(DecisionForestTest, ObliviousBatchMatchesSourceLevels) {
@@ -132,6 +172,7 @@ TYPED_TEST(DecisionForestTest, ObliviousBatchMatchesSourceLevels) {
                        t % 3 ? 0.5 : -2.0});
     }
     const ObliviousForest<T> forest(trees, 3, -0.25);
+    EXPECT_GE(forest.size_bytes(), forest.leaf_count() * sizeof(double));
     std::vector<T> rows;
     std::vector<double> expected, parts;
     for (unsigned r = 0; r < count; ++r) {
@@ -754,6 +795,112 @@ TYPED_TEST(DecisionForestTest,
   }
 }
 
+TYPED_TEST(DecisionForestTest, EmptyAndNonfiniteScores) {
+  using Forest = DecisionForest<TypeParam>;
+  const double values[] = {INFINITY};
+  const Tree<TypeParam> trees[] = {{{}, values}};
+  for (auto policy : {Optimization::Scalar, Optimization::Throughput}) {
+    const Forest empty(ForestDescriptor<TypeParam>{}, policy);
+    const Forest constant({.trees = trees}, policy);
+    EXPECT_GE(constant.size_bytes(), sizeof(double));
+    for (auto mode : {Accumulation::Fast, Accumulation::Accurate}) {
+      EXPECT_EQ(empty.predict({}, mode), 0);
+      EXPECT_EQ(constant.predict({}, mode), INFINITY);
+    }
+    constant.predict({}, 0, 0, {});
+  }
+}
+
+TYPED_TEST(DecisionForestTest, CategoricalBinsAcrossPolicies) {
+  using T = TypeParam;
+  const uint32_t first[] = {0, 3}, second[] = {1, 3};
+  const Split<T> a[] = {
+      {0, leaf(0), leaf(1), 0, Comparison::In, MissingDirection::Left, first}};
+  const Split<T> b[] = {{0, leaf(0), leaf(1), 0, Comparison::In,
+                         MissingDirection::Right, second}};
+  const double values[] = {1, 0};
+  const Tree<T> trees[] = {{a, values}, {b, values, 0, 1, 2}};
+  const T probes[] = {0, 1, 2, 3, NAN, -1, 4, -0.5};
+  const double expected[] = {1, 2, 0, 3, 1, 0, 0, 1};
+  std::array<T, 256> rows;
+  for (size_t i = 0; i < rows.size(); ++i) {
+    rows[i] = probes[i % 8];
+  }
+  for (auto policy : {Optimization::Balanced, Optimization::Throughput,
+                      Optimization::Scalar}) {
+    const DecisionForest<T> forest({.trees = trees}, policy);
+    std::array<double, 256> out;
+    forest.predict(rows, rows.size(), 1, out);
+    for (size_t i = 0; i < rows.size(); ++i) {
+      EXPECT_EQ(out[i], expected[i % 8]);
+      EXPECT_EQ(forest.predict(std::span(rows).subspan(i, 1)), expected[i % 8]);
+    }
+  }
+}
+
+TEST(DecisionForestOptimization, SparseCategoriesSurvivePackedExport) {
+  // Cross a 64-bit bitmap word in the high byte of a two-byte rank.
+  for (unsigned count : {3, 16385}) {
+    std::vector<uint32_t> ids;
+    for (unsigned i = 0; i < count; ++i) {
+      ids.push_back(1024 + 2 * i);
+    }
+    const Split<float> splits[] = {
+        {0, leaf(0), leaf(1), 0, Comparison::In, MissingDirection::Left, ids}};
+    const double values[] = {1, 0};
+    const Tree<float> trees[] = {{splits, values},
+                                 {{}, std::span(values).last(1)}};
+    const DecisionForest<float> forest({.trees = trees},
+                                       Optimization::Throughput);
+    VectorOutputSink sink;
+    BinaryWriter writer(sink);
+    forest.serialize(writer);
+    writer.finish();
+    BinaryReader reader(sink.bytes());
+    const auto loaded =
+        DecisionForest<float>::deserialize(reader, Optimization::Throughput);
+    const float rows[] = {1024, 1025, float(ids.back()), NAN};
+    std::array<double, 4> out;
+    loaded.predict(rows, 4, 1, out);
+    EXPECT_EQ(out, (std::array<double, 4>{1, 0, 1, 1}));
+  }
+}
+
+TEST(DecisionForestOptimization, MaskBudgetFallsBackToPackedScoring) {
+  // 65,536 categories times 65 trees needs more than 16 MiB of 32-bit masks.
+  std::vector<uint32_t> ids(65536);
+  for (uint32_t i = 0; i < ids.size(); ++i) {
+    ids[i] = i;
+  }
+  const Split<float> split[] = {
+      {0, leaf(0), leaf(1), 0, Comparison::In, MissingDirection::Right, ids}};
+  const double values[] = {1, 0};
+  const double bias[] = {3};
+  std::vector<Tree<float>> trees(65,
+                                 Tree<float>{{}, std::span(values).last(1)});
+  trees.front() = {split, values};
+  const ForestDescriptor<float> model{.trees = trees, .bias = bias};
+  const DecisionForest<float> balanced(model),
+      packed(model, Optimization::Throughput);
+  EXPECT_EQ(balanced.size_bytes(), packed.size_bytes());
+  const float rows[] = {65535, 65536, NAN};
+  std::array<double, 3> out;
+  balanced.predict(rows, 3, 1, out);
+  EXPECT_EQ(out, (std::array<double, 3>{4, 3, 3}));
+}
+
+TEST(DecisionForestOptimization, AccurateConstantBlocks) {
+  for (double value : {0., std::numeric_limits<double>::infinity()}) {
+    std::vector<Tree<float>> trees(65, Tree<float>{{}, {&value, 1}});
+    const DecisionForest<float> forest({.trees = trees});
+    std::array<double, 16> out;
+    forest.predict({}, out.size(), 0, out, Accumulation::Accurate);
+    for (double score : out) {
+      EXPECT_EQ(score, value);
+    }
+  }
+}
+
 TYPED_TEST(DecisionForestTest, EmptyForestReturnsOnlyBias) {
   const double bias[] = {3, -7};
   const DecisionForest<TypeParam> forest(
@@ -831,6 +978,17 @@ TYPED_TEST(DecisionForestTest, RejectsInvalidModels) {
   Split<T> splits[] = {{1, leaf(0), leaf(1)}};
   Tree<T> trees[] = {{splits, values}};
   const uint32_t ids[] = {7};
+  EXPECT_THROW(Forest({.trees = trees}, static_cast<Optimization>(255)),
+               std::invalid_argument);
+  splits[0].feature = UINT32_MAX;
+  EXPECT_THROW((Forest({.trees = trees})), std::invalid_argument);
+  splits[0].feature = 1;
+  splits[0].comparison = static_cast<Comparison>(255);
+  EXPECT_THROW((Forest({.trees = trees})), std::invalid_argument);
+  splits[0].comparison = Comparison::LessEqual;
+  splits[0].missing = static_cast<MissingDirection>(255);
+  EXPECT_THROW((Forest({.trees = trees})), std::invalid_argument);
+  splits[0].missing = MissingDirection::Left;
   splits[0].categories = ids;
   EXPECT_THROW((Forest({.trees = trees})), std::invalid_argument);
   splits[0].categories = {};
@@ -859,6 +1017,11 @@ TYPED_TEST(DecisionForestTest, RejectsInvalidModels) {
   trees[0].output_count = 0;
   EXPECT_THROW((Forest({.trees = trees})), std::invalid_argument);
   trees[0].output_count = 2;
+  EXPECT_THROW((Forest({.trees = trees})), std::invalid_argument);
+  trees[0].leaves = scores;
+  EXPECT_THROW((Forest({.trees = trees, .output_count = 2})),
+               std::invalid_argument);
+  trees[0].leaves = values;
   for (auto policy : {Optimization::Balanced, Optimization::Throughput,
                       Optimization::Scalar}) {
     EXPECT_THROW(Forest({.trees = trees, .output_count = 2}, policy),
@@ -922,6 +1085,21 @@ TYPED_TEST(DecisionForestTest, MdspanChecksIndividualExtents) {
 }
 #endif
 
+TEST(DecisionForestSerialization, RejectInvalidBiasBeforeWriting) {
+  VectorOutputSink sink;
+  BinaryWriter writer(sink);
+  const double bias[] = {1, 2};
+  EXPECT_THROW(detail::WriteForest<float>(writer, {.output_count = 0}),
+               std::invalid_argument);
+  EXPECT_THROW(detail::WriteForest<float>(writer, {.bias = bias}),
+               std::invalid_argument);
+  EXPECT_EQ(writer.size_bytes(), 0u);
+  detail::WriteForest<float>(writer, {});
+  writer.finish();
+  BinaryReader reader(sink.bytes());
+  EXPECT_EQ(DecisionForest<float>::deserialize(reader).predict({}), 0);
+}
+
 TYPED_TEST(DecisionForestTest, MalformedPayloadLeavesReaderAtSecondFrame) {
   using Forest = DecisionForest<TypeParam>;
   const auto forest = MultiOutputForest<TypeParam>();
@@ -933,6 +1111,14 @@ TYPED_TEST(DecisionForestTest, MalformedPayloadLeavesReaderAtSecondFrame) {
   writer.finish();
   auto bytes = sink.take();
   BinaryReader reader(bytes);
+  try {
+    Forest::deserialize(reader, static_cast<Optimization>(255));
+    FAIL() << "Accepted an invalid optimization";
+  } catch (const SerializationError&) {
+    FAIL() << "A caller option is not a corrupt frame";
+  } catch (const std::invalid_argument&) {
+    EXPECT_EQ(reader.position(), 0u);
+  }
   CheckMultiOutput(Forest::deserialize(reader, Optimization::Scalar));
   ASSERT_EQ(reader.position(), start);
   EXPECT_THROW(Forest::deserialize(reader), std::length_error);
@@ -948,6 +1134,18 @@ TYPED_TEST(DecisionForestTest, MalformedPayloadLeavesReaderAtSecondFrame) {
       outputs + 5 * 8 + (8 + 2 * 4) + 8 + 12 + sizeof(TypeParam);
   const size_t categories = tags + 2;
   const size_t first_tree = categories + 8 + (8 + 7 * 8) + 8;
+  // The frame is structurally valid but its split references a missing feature.
+  const size_t feature = tags - sizeof(TypeParam) - 12;
+  const auto saved = bytes.at(feature);
+  bytes[feature] = std::byte{255};
+  try {
+    Forest::deserialize(reader, Optimization::Scalar);
+    FAIL() << "Accepted an out-of-range feature";
+  } catch (const SerializationError& error) {
+    EXPECT_EQ(error.byte_offset(), start);
+  }
+  ASSERT_EQ(reader.position(), start);
+  bytes[feature] = saved;
   auto reject = [&](size_t offset, std::byte value) {
     SCOPED_TRACE(offset);
     const auto original = bytes.at(offset);
@@ -965,6 +1163,12 @@ TYPED_TEST(DecisionForestTest, MalformedPayloadLeavesReaderAtSecondFrame) {
   reject(categories, std::byte{3});      // Overrun category storage.
   reject(categories, std::byte{1});      // Leave one category unused.
   reject(first_tree + 8, std::byte{5});  // Incomplete vector leaf.
+  reject(first_tree, std::byte{2});
+  reject(first_tree + 8, std::byte{255});
+  reject(first_tree + 16, std::byte{3});
+  reject(first_tree + 20, std::byte{0});
+  reject(first_tree + 20, std::byte{4});
+  reject(first_tree + 8, std::byte{0});
   CheckMultiOutput(Forest::deserialize(reader, Optimization::Scalar));
 }
 

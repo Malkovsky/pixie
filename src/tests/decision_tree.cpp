@@ -311,6 +311,43 @@ TYPED_TEST(ForestTest, BottomUpColumnLimit) {
   EXPECT_THROW(PackedBottomForest<T>(trees, values), std::length_error);
 }
 
+TYPED_TEST(ForestTest, PackedRangesAndDimensionErrors) {
+  using T = TypeParam;
+  const NumericSplit<T> invalid[] = {{UINT32_MAX, 0, -1, -2}};
+  EXPECT_THROW(Validate<T>(invalid), std::invalid_argument);
+  std::vector<std::vector<MixedSplit<T>>> trees(8);
+  std::vector<std::vector<double>> values(8, {2});
+  const T row[] = {1};
+  double out[1];
+  for (int count : {1, 32}) {
+    auto& tree = trees.back();
+    tree.clear();
+    for (int i = 0; i < count; ++i) {
+      tree.push_back({{0, 0, ~i, i + 1 == count ? ~count : i + 1}, {}});
+    }
+    values.back().assign(count + 1, 3);
+    PackedBottomForest<T> packed(trees, values);
+    packed.index_short_batches();
+    packed.index_short_batches();
+    packed.evaluate_range(row, 1, 1, out, 3, 3);
+    EXPECT_EQ(out[0], 0);
+    packed.evaluate_range(row, 1, 1, out, 0, 7);
+    EXPECT_EQ(out[0], 14);
+    packed.evaluate_range(row, 1, 1, out, 1, 8);
+    EXPECT_EQ(out[0], 15);
+    EXPECT_THROW(packed.evaluate_range(row, 1, 1, out, 2, 1),
+                 std::invalid_argument);
+    EXPECT_THROW(packed.evaluate_range(row, 1, 1, out, 0, 9),
+                 std::invalid_argument);
+    EXPECT_THROW(packed.contributions(row, out), std::invalid_argument);
+    EXPECT_THROW(packed.contributions({}, out), std::invalid_argument);
+    EXPECT_THROW(packed.evaluate({}, 1, 0, out), std::invalid_argument);
+    EXPECT_THROW(packed.evaluate({}, 1, 1, out), std::invalid_argument);
+    EXPECT_THROW(packed.evaluate(row, 1, 1, {}), std::invalid_argument);
+    EXPECT_THROW(packed.evaluate(row, 0, 1, {}), std::invalid_argument);
+  }
+}
+
 TYPED_TEST(ForestTest, PackedMixedTilesAndTails) {
   using T = TypeParam;
   // Combining the constants before scoring the intervening tree changes the

@@ -98,6 +98,9 @@ template <class FloatType, class Forest>
 Forest ReadForest(BinaryReader& reader, Optimization optimization) {
   static_assert(std::is_same_v<FloatType, float> ||
                 std::is_same_v<FloatType, double>);
+  if (optimization > Optimization::Scalar) {
+    throw std::invalid_argument("Invalid forest optimization");
+  }
   auto candidate = reader;
   auto input = pixie::detail::read_frame(candidate, kForestTag);
   if (input.read_u8() != sizeof(FloatType)) {
@@ -191,9 +194,14 @@ Forest ReadForest(BinaryReader& reader, Optimization optimization) {
   }
   input.require_zero_padding(7);
   model.trees = trees;
-  Forest result(model, optimization);
-  reader = candidate;
-  return result;
+  try {
+    Forest result(model, optimization);
+    reader = candidate;
+    return result;
+  } catch (const std::invalid_argument& error) {
+    // Model-wide validation has no single field offset. Report the frame start.
+    throw SerializationError(error.what(), reader.byte_offset());
+  }
 }
 
 }  // namespace pixie::decision_tree::detail

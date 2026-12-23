@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <map>
 #include <span>
 #include <stdexcept>
@@ -17,8 +18,6 @@
 #if defined(__AVX512BW__) || defined(__AVX2__)
 #include <immintrin.h>
 #endif
-
-#include <limits>
 
 #include "pixie/decision_tree/detail/cohort.h"
 #if defined(__AVX512F__) && defined(__AVX512BW__)
@@ -69,7 +68,8 @@ class BottomUpForest {
         return x > T(-1) && x < T(extent - nan_bin) ? unsigned(x) : 512;
       }
       if (std::isnan(x)) {
-        return extent - 1;
+        // Numerical ranks are 0..N. Hierarchical columns have no flat extent.
+        return cuts.size() + 1;
       }
       // At equality count strict cuts but not inclusive cuts. This also
       // distinguishes two comparisons at the same representable threshold.

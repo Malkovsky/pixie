@@ -147,6 +147,7 @@ class HybridSearch {
     // N-1 separators precede this level. Append the number of crossed
     // separators to each lane's path, one or two bits at a time.
     auto p = base + N - 1;
+    // The path fits in eight bits, so 64-bit lanes keep a zero upper half.
     auto next = _mm512_maskz_slli_epi32(0xffff, idx, shift);
     next = increment(next, ge(x, lookup<N>(p, idx)));
     if constexpr (shift == 2) {

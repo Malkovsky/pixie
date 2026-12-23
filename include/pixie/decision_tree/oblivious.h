@@ -106,10 +106,10 @@ class ObliviousForest final : public DecisionForestBase<ObliviousForest<T>, T> {
       }
     }
 #endif
-#if defined(__AVX512BW__) || defined(__AVX2__)
+#if (defined(__AVX512F__) && defined(__AVX512BW__)) || defined(__AVX2__)
     // Encoding must amortize against the existing direct float kernel.
     // AVX2 favors direct comparisons even on the larger float models.
-#if defined(__AVX512BW__)
+#if defined(__AVX512F__) && defined(__AVX512BW__)
     constexpr bool byte_preferred = true;
 #else
     constexpr bool byte_preferred = false;
@@ -147,7 +147,7 @@ class ObliviousForest final : public DecisionForestBase<ObliviousForest<T>, T> {
   std::vector<Block> blocks_;
   struct Column : detail::cohort::Column<T> {
     bool nan_right;
-#if defined(__AVX512BW__)
+#if defined(__AVX512F__) && defined(__AVX512BW__)
     detail::HybridSearch<T> search;
 #endif
   };
@@ -202,14 +202,14 @@ class ObliviousForest final : public DecisionForestBase<ObliviousForest<T>, T> {
             cuts.begin();
       }
     }
-#if defined(__AVX512BW__)
+#if defined(__AVX512F__) && defined(__AVX512BW__)
     for (auto& column : columns_) {
       column.search.prepare(column);
       std::vector<typename Column::Cut>().swap(column.cuts);
     }
 #endif
   }
-#if defined(__AVX512BW__)
+#if defined(__AVX512F__) && defined(__AVX512BW__)
   template <unsigned Depth>
   void reduce_bins(const std::uint8_t (*bins)[64], double* out) const {
     __m512d sum[8]{};
@@ -299,14 +299,14 @@ class ObliviousForest final : public DecisionForestBase<ObliviousForest<T>, T> {
     }
   }
 #endif
-#if defined(__AVX512BW__) || defined(__AVX2__)
+#if (defined(__AVX512F__) && defined(__AVX512BW__)) || defined(__AVX2__)
   template <unsigned Depth>
   void quantized(const T* x, std::size_t width, double* out) const {
     alignas(64) std::uint8_t bins[256][64];
     for (unsigned f = 0; f < columns_.size(); ++f) {
       const auto& column = columns_[f];
       const auto* source = x + column.source;
-#if defined(__AVX512BW__)
+#if defined(__AVX512F__) && defined(__AVX512BW__)
       column.search.encode(source, width, bins[f]);
 #else
       encode_avx2(column, source, width, bins[f]);
@@ -318,7 +318,7 @@ class ObliviousForest final : public DecisionForestBase<ObliviousForest<T>, T> {
           }
         }
       }
-#if !defined(__AVX512BW__)
+#if !defined(__AVX512F__) || !defined(__AVX512BW__)
       // Flip the sign bit on both operands for signed AVX2 byte compares.
       for (auto& v : bins[f]) {
         v ^= 128;
@@ -346,7 +346,7 @@ class ObliviousForest final : public DecisionForestBase<ObliviousForest<T>, T> {
                  codes_.capacity() * sizeof(ByteTree);
     for (const auto& col : columns_) {
       bytes += col.cuts.capacity() * sizeof(typename Column::Cut);
-#if defined(__AVX512BW__)
+#if defined(__AVX512F__) && defined(__AVX512BW__)
       bytes += col.search.size_bytes();
 #endif
     }
@@ -601,7 +601,7 @@ class ObliviousForest final : public DecisionForestBase<ObliviousForest<T>, T> {
                     std::size_t width,
                     std::span<double> out,
                     Accumulation mode) const {
-#if defined(__AVX512BW__) || defined(__AVX2__)
+#if (defined(__AVX512F__) && defined(__AVX512BW__)) || defined(__AVX2__)
     if (mode == Accumulation::Fast && !codes_.empty()) {
       while (rows >= 64) {
         if (max_depth_ <= 5) {

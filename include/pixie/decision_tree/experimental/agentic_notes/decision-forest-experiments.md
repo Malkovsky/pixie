@@ -25,6 +25,14 @@ Sharing DFS-ordered leaf values between the two evaluators saved memory with lit
 
 The earlier implementations and their controls are together at `a51ce90` in `include/pixie/decision_tree/` and `src/benchmarks/decision_tree.cpp`. The separate prototypes above are not in that revision. When comparing results, distinguish leaf lookup from full prediction including input preparation and accumulation. The 31-leaf LightGBM Airline model and the larger Treebeard Airline model are different fixtures.
 
+## Sparse continuation groups (discarded)
+
+Keep the batched scorer bottom-up even when only one sample reaches a tile. The experimental alternative queued up to four samples from different tiles of the same tree and advanced their paths independently. It switched only for groups of at most four samples with at most eight decisions left on the longest path. This is separate from interleaving trees for a short input batch.
+
+The first prototype reduced median scoring time by 11-16% on AVX-512 and 14-23% on AVX2 for the Airline and HIGGS tree structures with integer test payloads (Ryzen 7 8845HS, GCC 13.3, one pinned thread, 2,000 rows). Occupancy alone was unreliable: switching on a sparse 31-decision chain nearly doubled AVX-512 time. A tile with no further continuations can still have a long path.
+
+In a separate AVX-512 profile of 100 synthetic numerical trees, bottom-up calls with one to four active samples accounted for about 10% of total scoring time at depth eight and 60% at depth ten. That time is not all recoverable. On the random depth-ten workload the first prototype reduced scoring time from 3.36 to 2.09 microseconds per row, but a reconstruction increased it from 3.52 to 4.17. Both matched baseline predictions. The inconsistent gains did not justify subtree depth metadata, queue management and a second traversal path inside the batch kernel.
+
 ## Exact threshold search for symmetric forests
 
 The hybrid prototype starts with four-way SIMD search. Each sample compares against three pivots in parallel to resolve two binary decisions per step. Pure K-way search shortens the dependency chain but needs multiple pivots per lane even after lanes diverge. Switching to binary search deeper down reduces that to one pivot per lane per step. The work depends on cut count, not cut spacing.
