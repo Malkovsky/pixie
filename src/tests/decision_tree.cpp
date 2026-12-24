@@ -339,7 +339,10 @@ TYPED_TEST(ForestTest, PackedRangesAndDimensionErrors) {
                  std::invalid_argument);
     EXPECT_THROW(packed.evaluate_range(row, 1, 1, out, 0, 9),
                  std::invalid_argument);
-    EXPECT_THROW(packed.contributions(row, out), std::invalid_argument);
+    packed.contributions(row, out);
+    EXPECT_EQ(out[0], 2);
+    double too_many[9];
+    EXPECT_THROW(packed.contributions(row, too_many), std::invalid_argument);
     EXPECT_THROW(packed.contributions({}, out), std::invalid_argument);
     EXPECT_THROW(packed.evaluate({}, 1, 0, out), std::invalid_argument);
     EXPECT_THROW(packed.evaluate({}, 1, 1, out), std::invalid_argument);
@@ -416,7 +419,8 @@ TYPED_TEST(ForestTest, PackedMixedTilesAndTails) {
   EXPECT_THROW(batch.evaluate_range(row, 1, width, result, 2, 1),
                std::invalid_argument);
   EXPECT_THROW(batch.evaluate(row, 2, width, result), std::invalid_argument);
-  EXPECT_THROW(batch.contributions(row, result), std::invalid_argument);
+  batch.contributions(row, result);
+  EXPECT_EQ(result[0], 1e20);
   values.back().pop_back();
   EXPECT_THROW(PackedBottomForest<T>(trees, values), std::invalid_argument);
   for (size_t n :

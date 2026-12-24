@@ -14,7 +14,7 @@
 
 namespace pixie::decision_tree {
 
-/// Immutable compiled forest. Serialization reconstructs weighted predicates
+/// Immutable compiled forest. Serialization reconstructs predicates
 /// and leaf values on demand. Internal node and leaf numbering may change.
 template <class FloatType>
 class DecisionForest final
@@ -30,8 +30,9 @@ class DecisionForest final
   // Only multi-output models need the inverse mapping to source tree order.
   std::vector<DecisionForest> channels_;
   std::vector<std::vector<std::size_t>> indices_;
-  std::vector<std::uint32_t> outputs_;
-  std::vector<double> bias_;
+  std::vector<std::size_t> offsets_, outputs_;
+  std::vector<double> bias_, weights_;
+  bool fused_, weighted_ = false;
   std::size_t width_, count_, leaves_ = 0;
   double scale_, magnitude_ = 0;
 
@@ -47,7 +48,8 @@ class DecisionForest final
   /// choose the index policy independently of the serialized model.
   explicit DecisionForest(ForestDescriptor<FloatType> model,
                           Optimization optimization = Optimization::Balanced)
-      : width_(model.feature_count),
+      : fused_(model.fuse_weights),
+        width_(model.feature_count),
         count_(model.trees.size()),
         scale_(model.scale) {
     const auto trees = model.trees;
@@ -58,6 +60,10 @@ class DecisionForest final
     bias_.resize(model.output_count);
     std::copy(model.bias.begin(), model.bias.end(), bias_.begin());
     std::size_t largest = 0;
+    offsets_.reserve(count_ + 1);
+    outputs_.reserve(count_);
+    weights_.reserve(count_);
+    offsets_.push_back(0);
     for (const auto& tree : trees) {
       const auto count = tree.output_count;
       if (!count || tree.output >= bias_.size() ||
@@ -65,6 +71,14 @@ class DecisionForest final
           tree.leaves.size() / count != tree.splits.size() + 1) {
         throw std::invalid_argument("Invalid tree output range or leaf count");
       }
+      if (count > SIZE_MAX - offsets_.back() ||
+          tree.splits.size() >= SIZE_MAX - leaves_) {
+        throw std::invalid_argument("Forest dimensions overflow");
+      }
+      offsets_.push_back(offsets_.back() + count);
+      outputs_.push_back(tree.output);
+      weights_.push_back(fused_ ? 1. : tree.weight);
+      weighted_ |= weights_.back() != 1.;
       largest = std::max(largest, tree.splits.size());
       leaves_ += tree.splits.size() + 1;
       for (const auto& s : tree.splits) {
@@ -80,7 +94,7 @@ class DecisionForest final
       throw std::invalid_argument("Insufficient feature count");
     }
     if (optimization == Optimization::Scalar) {
-      compact_.emplace(trees);
+      compact_.emplace(trees, fused_);
     } else if (model.output_count == 1) {
       compile(trees, optimization == Optimization::Balanced ? largest : 0);
     } else {
@@ -106,10 +120,10 @@ class DecisionForest final
         local.push_back(trees[i]);
         local.back().output = 0;
       }
-      channels_.emplace_back(ForestDescriptor<FloatType>{.trees = local},
-                             optimization);
+      channels_.emplace_back(
+          ForestDescriptor<FloatType>{.trees = local, .fuse_weights = fused_},
+          optimization);
       indices_.push_back(std::move(indices));
-      outputs_.push_back(output);
     }
   }
 
@@ -135,7 +149,7 @@ class DecisionForest final
       double bound = 0;
       values[i].reserve(tree.leaves.size());
       for (double x : tree.leaves) {
-        const auto value = x * tree.weight;
+        const auto value = fused_ ? x * tree.weight : x;
         values[i].push_back(value);
         bound = std::max(bound, std::abs(value));
       }
@@ -160,6 +174,16 @@ class DecisionForest final
   }
 
   std::size_t tree_count_impl() const noexcept { return count_; }
+  std::span<const std::size_t> tree_output_offsets_impl() const noexcept {
+    return offsets_;
+  }
+  std::span<const std::size_t> tree_outputs_impl() const noexcept {
+    return outputs_;
+  }
+  std::span<const double> weights_impl() const noexcept { return weights_; }
+  std::span<const double> bias_impl() const noexcept { return bias_; }
+  double scale_impl() const noexcept { return scale_; }
+  bool fuse_weights_impl() const noexcept { return fused_; }
   std::size_t feature_count_impl() const noexcept { return width_; }
   std::size_t output_count_impl() const noexcept { return bias_.size(); }
   std::size_t leaf_count_impl() const noexcept { return leaves_; }
@@ -169,7 +193,9 @@ class DecisionForest final
                  (compact_ ? compact_->size_bytes() : 0) +
                  (path_ ? path_->size_bytes() : 0) +
                  channels_.capacity() * sizeof(DecisionForest) +
-                 outputs_.capacity() * sizeof(std::uint32_t) +
+                 outputs_.capacity() * sizeof(std::size_t) +
+                 offsets_.capacity() * sizeof(std::size_t) +
+                 weights_.capacity() * sizeof(double) +
                  indices_.capacity() * sizeof(std::vector<std::size_t>);
     for (std::size_t c = 0; c < channels_.size(); ++c) {
       bytes += channels_[c].size_bytes() +
@@ -178,31 +204,45 @@ class DecisionForest final
     return bytes;
   }
 
+  std::size_t channel_limit(std::size_t c, std::size_t k) const {
+    const auto& indices = indices_[c];
+    return k == count_ ? indices.size()
+                       : std::lower_bound(indices.begin(), indices.end(), k) -
+                             indices.begin();
+  }
+
   void predict_per_tree_impl(std::span<const FloatType> input,
                              std::size_t rows,
                              std::size_t columns,
-                             std::span<double> out) const {
+                             std::span<double> out,
+                             std::size_t k) const {
     if (compact_) {
-      return compact_->evaluate(input, rows, columns, out, bias_.size(), true,
-                                false);
+      const auto stride = offsets_[k];
+      for (std::size_t r = 0; r < rows; ++r) {
+        compact_->contributions(input.subspan(r * columns, columns), k,
+                                out.subspan(r * stride, stride));
+      }
+      return;
     }
     if (bias_.size() > 1) {
-      std::fill(out.begin(), out.end(), 0.0);
       for (std::size_t c = 0; c < channels_.size(); ++c) {
         const auto& indices = indices_[c];
-        std::vector<double> parts(indices.size());
+        const auto limit = channel_limit(c, k);
+        if (!limit) {
+          continue;
+        }
+        std::vector<double> parts(limit);
         for (std::size_t r = 0; r < rows; ++r) {
           channels_[c].predict_per_tree_impl(
-              input.subspan(r * columns, columns), 1, columns, parts);
-          for (std::size_t j = 0; j < indices.size(); ++j) {
-            out[(r * count_ + indices[j]) * bias_.size() + outputs_[c]] =
-                parts[j];
+              input.subspan(r * columns, columns), 1, columns, parts, limit);
+          for (std::size_t j = 0; j < limit; ++j) {
+            out[r * k + indices[j]] = parts[j];
           }
         }
       }
       return;
     }
-    if (path_) {
+    if (path_ && k == count_) {
       auto dest = out.begin();
       for (std::size_t i = 0; i < rows; ++i) {
         path_->visit(input.subspan(i * columns, columns),
@@ -212,7 +252,7 @@ class DecisionForest final
     }
     for (std::size_t i = 0; i < rows; ++i) {
       packed_->contributions(input.subspan(i * columns, columns),
-                             out.subspan(i * count_, count_));
+                             out.subspan(i * k, k));
     }
   }
   void fast(std::span<const FloatType> input,
@@ -241,26 +281,49 @@ class DecisionForest final
                     std::size_t rows,
                     std::size_t columns,
                     std::span<double> out,
-                    Accumulation accumulation) const {
+                    Accumulation accumulation,
+                    std::size_t k) const {
     const bool accurate = accumulation == Accumulation::Accurate;
     if (compact_) {
-      compact_->evaluate(input, rows, columns, out, bias_.size(), false,
-                         accurate);
+      compact_->evaluate(input, rows, columns, out, bias_.size(),
+                         std::span(weights_).first(k), accurate);
     } else if (bias_.size() > 1) {
       std::fill(out.begin(), out.end(), 0.0);
       std::array<double, 256> buffer;
       for (std::size_t r = 0; r < rows; r += buffer.size()) {
         auto n = std::min(buffer.size(), rows - r);
         for (std::size_t c = 0; c < channels_.size(); ++c) {
+          const auto limit = channel_limit(c, k);
+          if (!limit) {
+            continue;
+          }
           channels_[c].predict_impl(input.subspan(r * columns, n * columns), n,
                                     columns, std::span(buffer).first(n),
-                                    accumulation);
+                                    accumulation, limit);
+          const auto output = outputs_[indices_[c].front()];
           for (std::size_t i = 0; i < n; ++i) {
-            out[(r + i) * bias_.size() + outputs_[c]] = buffer[i];
+            out[(r + i) * bias_.size() + output] = buffer[i];
           }
         }
       }
-    } else if (accurate && path_ && (rows < 16 || count_ <= 64)) {
+    } else if (weighted_) {
+      std::vector<double> parts(k);
+      for (auto& score : out) {
+        predict_per_tree_impl(input.first(columns), 1, columns, parts, k);
+        double sum = 0, correction = 0;
+        for (std::size_t i = 0; i < k; ++i) {
+          const double x = parts[i] * weights_[i];
+          if (accurate) {
+            detail::AddCompensated(sum, correction, x);
+          } else {
+            sum += x;
+          }
+        }
+        score = sum + correction;
+        input = input.subspan(columns);
+      }
+    } else if (accurate && path_ && k == count_ &&
+               (rows < 16 || count_ <= 64)) {
       for (auto& score : out) {
         double sum = 0, correction = 0;
         path_->visit(input.first(columns), [&](double value) {
@@ -270,8 +333,9 @@ class DecisionForest final
         input = input.subspan(columns);
       }
     } else if (accurate) {
-      detail::Compensated(*packed_, input, rows, columns, out, count_,
-                          magnitude_);
+      detail::Compensated(*packed_, input, rows, columns, out, k, magnitude_);
+    } else if (k != count_) {
+      packed_->evaluate_range(input, rows, columns, out, 0, k);
     } else {
       fast(input, rows, columns, out);
     }
@@ -287,13 +351,18 @@ class DecisionForest final
       }
     }
   }
-  void serialize_impl(BinaryWriter& writer) const {
+
+ public:
+  /// Invoke callback once with a source-order descriptor of the stored model.
+  /// Fused trees have unit weights. All borrowed spans expire on return.
+  template <class Callback>
+  void with_descriptor(Callback&& callback) const {
     auto write = [&](std::span<const Tree<FloatType>> trees) {
-      detail::WriteForest<FloatType>(
-          writer, {trees, width_, bias_.size(), bias_, scale_});
+      callback(ForestDescriptor<FloatType>{trees, width_, bias_.size(), bias_,
+                                           scale_, fused_});
     };
     if (compact_) {
-      return compact_->with_views(write);
+      return compact_->with_views(weights_, write);
     }
     using Export = decltype(packed_->export_model());
     Export model;
@@ -323,14 +392,17 @@ class DecisionForest final
                           : Comparison::LessEqual,
              right ? MissingDirection::Right : MissingDirection::Left, ids});
       }
-      views.push_back({nodes[i], values[i]});
-    }
-    for (std::size_t c = 0; c < channels_.size(); ++c) {
-      for (auto i : indices_[c]) {
-        views[i].output = outputs_[c];
-      }
+      views.push_back({nodes[i], values[i],
+                       static_cast<std::uint32_t>(outputs_[i]), 1,
+                       weights_[i]});
     }
     write(views);
+  }
+
+ private:
+  void serialize_impl(BinaryWriter& writer) const {
+    with_descriptor(
+        [&](auto model) { detail::WriteForest<FloatType>(writer, model); });
   }
   static DecisionForest deserialize_impl(
       BinaryReader& reader,

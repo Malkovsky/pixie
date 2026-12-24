@@ -135,7 +135,8 @@ void Score(benchmark::State& state,
            unsigned batch,
            Accumulation mode,
            Domain domain,
-           Optimization optimization) {
+           Optimization optimization,
+           size_t tree_limit) {
   try {
     auto data = Workload<T>(state, profile, domain);
     const unsigned first = data.n / 2;
@@ -168,20 +169,21 @@ void Score(benchmark::State& state,
                                optimization);
     }();
     const auto elapsed = std::chrono::steady_clock::now() - start;
+    const auto selected = std::min(tree_limit, values.size());
     std::vector<double> out(data.n);
     auto score = [&] {
       for (unsigned i = first; i < data.n; i += batch) {
         unsigned n = std::min(batch, data.n - i);
         auto rows = std::span(data.rows).subspan(i * data.w, n * data.w);
         auto result = std::span(out).subspan(i, n);
-        forest.predict(rows, n, data.w, result, mode);
+        forest.predict(rows, n, data.w, result, mode, tree_limit);
       }
     };
     score();
     for (size_t i = first; i < data.n; ++i) {
       double expected = 0;
       long double precise = 0;
-      for (size_t t = 0; t < values.size(); ++t) {
+      for (size_t t = 0; t < selected; ++t) {
         const auto value = values[t].at(data.expected[i * values.size() + t]);
         expected += value;
         precise += value;
@@ -198,7 +200,7 @@ void Score(benchmark::State& state,
       score();
       benchmark::ClobberMemory();
     }
-    const size_t evaluations = (data.n - first) * values.size();
+    const size_t evaluations = (data.n - first) * selected;
     state.counters["shared_bytes"] = 0;
     state.counters["bytes"] = sizeof(forest) + forest.size_bytes();
     state.counters["build_ns"] =
@@ -224,10 +226,15 @@ void RegisterWideDomain() {
       const auto suffix = "/" + std::to_string(batch);
       benchmark::RegisterBenchmark(
           (prefix + "public" + suffix).c_str(), Score<double>, profile, batch,
-          Accumulation::Fast, domain, Optimization::Balanced);
+          Accumulation::Fast, domain, Optimization::Balanced, SIZE_MAX);
       benchmark::RegisterBenchmark(
           (prefix + "scalar" + suffix).c_str(), Score<double>, profile, batch,
-          Accumulation::Fast, domain, Optimization::Scalar);
+          Accumulation::Fast, domain, Optimization::Scalar, SIZE_MAX);
+      if (domain == Domain::Ordinary) {
+        benchmark::RegisterBenchmark(
+            (prefix + "prefix257" + suffix).c_str(), Score<double>, profile,
+            batch, Accumulation::Fast, domain, Optimization::Balanced, 257u);
+      }
     }
   };
   add("ordinary", Domain::Ordinary);
@@ -249,7 +256,8 @@ void RegisterSuite() {
         (optimization == Optimization::Scalar ? "scalar/" : "forest/");
     auto add = [&](const char* name, unsigned batch, Accumulation mode) {
       benchmark::RegisterBenchmark((prefix + name).c_str(), Score<T>, p, batch,
-                                   mode, Domain::Ordinary, optimization);
+                                   mode, Domain::Ordinary, optimization,
+                                   SIZE_MAX);
     };
     add("fast", 1024, Accumulation::Fast);
     add("accurate", 1024, Accumulation::Accurate);

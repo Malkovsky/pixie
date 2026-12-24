@@ -7,6 +7,7 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <type_traits>
@@ -15,6 +16,7 @@
 namespace pixie::decision_tree::detail {
 
 inline constexpr auto kForestTag = pixie::detail::artifact_tag("PXFOREST");
+inline constexpr auto kUnfusedTag = pixie::detail::artifact_tag("PXUNFUSE");
 
 /// Write one forest in source order, independent of its execution layout.
 template <class FloatType>
@@ -26,7 +28,8 @@ void WriteForest(BinaryWriter& writer, ForestDescriptor<FloatType> model) {
       (!model.bias.empty() && model.bias.size() != model.output_count)) {
     throw std::invalid_argument("Invalid forest output dimensions");
   }
-  const auto begin = pixie::detail::begin_frame(writer, kForestTag);
+  const auto begin = pixie::detail::begin_frame(
+      writer, model.fuse_weights ? kForestTag : kUnfusedTag);
   writer.write_u8(sizeof(FloatType));
   writer.write_size(model.feature_count);
   writer.write_size(model.output_count);
@@ -95,14 +98,19 @@ void WriteForest(BinaryWriter& writer, ForestDescriptor<FloatType> model) {
 /// Restore one frame. Forest validates and owns the model before the temporary
 /// descriptor storage expires. The caller's cursor advances only on success.
 template <class FloatType, class Forest>
-Forest ReadForest(BinaryReader& reader, Optimization optimization) {
+Forest ReadForest(BinaryReader& reader,
+                  Optimization optimization,
+                  bool force_fusion = false) {
   static_assert(std::is_same_v<FloatType, float> ||
                 std::is_same_v<FloatType, double>);
   if (optimization > Optimization::Scalar) {
     throw std::invalid_argument("Invalid forest optimization");
   }
   auto candidate = reader;
-  auto input = pixie::detail::read_frame(candidate, kForestTag);
+  auto probe = reader;
+  const bool unfused = probe.read_u64() == kUnfusedTag;
+  auto input =
+      pixie::detail::read_frame(candidate, unfused ? kUnfusedTag : kForestTag);
   if (input.read_u8() != sizeof(FloatType)) {
     throw SerializationError("Wrong forest threshold type",
                              input.byte_offset() - 1);
@@ -195,6 +203,7 @@ Forest ReadForest(BinaryReader& reader, Optimization optimization) {
   input.require_zero_padding(7);
   model.trees = trees;
   try {
+    model.fuse_weights = !unfused || force_fusion;
     Forest result(model, optimization);
     reader = candidate;
     return result;

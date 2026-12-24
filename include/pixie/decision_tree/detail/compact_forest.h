@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "pixie/decision_tree.h"
+#include "pixie/decision_tree/detail/compensation.h"
 #include "pixie/decision_tree/detail/validate.h"
 
 namespace pixie::decision_tree::detail {
@@ -73,7 +74,7 @@ class CompactForest {
 
  public:
   /// The caller checks feature and output ranges, split tags and leaf shapes.
-  explicit CompactForest(std::span<const Tree<FloatType>> trees) {
+  CompactForest(std::span<const Tree<FloatType>> trees, bool fuse_weights) {
     programs_.reserve(trees.size());
     std::vector<NumericSplit<FloatType>> topology;
     for (const auto& tree : trees) {
@@ -104,7 +105,7 @@ class CompactForest {
         code_.push_back(op);
       }
       for (double value : tree.leaves) {
-        values_.push_back(value * tree.weight);
+        values_.push_back(fuse_weights ? value * tree.weight : value);
       }
     }
   }
@@ -118,41 +119,42 @@ class CompactForest {
            values_.capacity() * sizeof(double);
   }
 
-  /// Overwrite validated [N,D] sums or [N,M,D] contributions before scaling.
+  /// Write consecutive stored leaf vectors for the selected tree prefix.
+  void contributions(std::span<const FloatType> row,
+                     std::size_t limit,
+                     std::span<double> out) const {
+    auto next = out.begin();
+    for (const auto& tree : std::span(programs_).first(limit)) {
+      const auto values = select(tree, row);
+      next = std::copy(values.begin(), values.end(), next);
+    }
+  }
+
+  /// Overwrite validated [N,D] sums for the prefix covered by weights.
   void evaluate(std::span<const FloatType> input,
                 std::size_t rows,
                 std::size_t columns,
                 std::span<double> out,
                 std::size_t dimensions,
-                bool per_tree,
+                std::span<const double> weights,
                 bool accurate) const {
     std::fill(out.begin(), out.end(), 0.);
-    if (programs_.empty() || !rows) {
-      return;
-    }
-    std::vector<double> correction(accurate && !per_tree ? dimensions : 0);
-    const auto stride = per_tree ? programs_.size() * dimensions : dimensions;
+    std::vector<double> correction(accurate ? dimensions : 0);
     for (std::size_t i = 0; i < rows; ++i) {
       const auto row = input.subspan(i * columns, columns);
-      auto result = out.subspan(i * stride, stride);
+      auto result = out.subspan(i * dimensions, dimensions);
       std::fill(correction.begin(), correction.end(), 0.);
-      for (const auto& tree : programs_) {
+      for (std::size_t t = 0; t < weights.size(); ++t) {
+        const auto& tree = programs_[t];
         const auto values = select(tree, row);
-        if (per_tree) {
-          std::copy(values.begin(), values.end(), result.begin() + tree.output);
-          result = result.subspan(dimensions);
-          continue;
-        }
         for (std::size_t j = 0; j < values.size(); ++j) {
           auto& sum = result[tree.output + j];
-          const double x = values[j], next = sum + x;
-          // Neumaier compensation only applies to finite additions.
-          if (accurate && std::isfinite(next)) {
-            correction[tree.output + j] += std::abs(sum) >= std::abs(x)
-                                               ? (sum - next) + x
-                                               : (x - next) + sum;
+          const double x = values[j] * weights[t];
+          if (accurate) {
+            AddCompensated(sum, correction[tree.output + j], x);
+          } else {
+            sum += x;
           }
-          sum = next;
         }
       }
       for (std::size_t j = 0; j < correction.size(); ++j) {
@@ -161,9 +163,9 @@ class CompactForest {
     }
   }
 
-  /// The reconstructed views borrow weighted values and expire on return.
+  /// The reconstructed views borrow stored values and expire on return.
   template <class F>
-  void with_views(F fn) const {
+  void with_views(std::span<const double> weights, F fn) const {
     std::vector<Split<FloatType>> splits;
     splits.reserve(code_.size());
     for (const auto& s : code_) {
@@ -183,7 +185,7 @@ class CompactForest {
       const auto count = (std::size_t{tree.splits} + 1) * tree.count;
       views.push_back({std::span(splits).subspan(tree.root, tree.splits),
                        std::span(values_).subspan(tree.values, count),
-                       tree.output, tree.count, 1.});
+                       tree.output, tree.count, weights[views.size()]});
     }
     fn(std::span<const Tree<FloatType>>(views));
   }

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <span>
@@ -74,6 +75,9 @@ struct ForestDescriptor {
   std::size_t output_count = 1;
   std::span<const double> bias = {};
   double scale = 1;
+  /// Fold weights into stored leaves. Otherwise retain the original leaves
+  /// and apply each weight only during aggregate prediction.
+  bool fuse_weights = true;
 };
 
 /// Construction and deserialization policy. Never serialized.
@@ -105,12 +109,46 @@ concept ForestLayout = std::same_as<Layout, std::layout_right> ||
 /// Immutable forest with M trees and D outputs. Predictions borrow disjoint
 /// input and output buffers for one call. All flat arrays are row-major.
 /// The facade throws invalid_argument for inconsistent shapes or size overflow
-/// before dispatch. Implementations must support zero rows and overwrite all
-/// result elements without retaining either buffer.
+/// before dispatch. Metadata spans borrow the forest until destruction, move
+/// or assignment. Implementations overwrite all results without retaining
+/// either buffer. The facade handles empty batches and empty prefixes.
 template <class Derived, class FloatType>
 class DecisionForestBase {
  public:
   using value_type = FloatType;
+
+  /// tree_output_offsets_impl() returns M+1 prefix sums of tree widths,
+  /// starting at zero. Tree i occupies columns [offsets[i],offsets[i+1]).
+  [[nodiscard]] std::span<const std::size_t> tree_output_offsets()
+      const noexcept {
+    return static_cast<const Derived&>(*this).tree_output_offsets_impl();
+  }
+
+  /// tree_outputs_impl() returns the first zero-based aggregate channel for
+  /// each of the M trees in source order. Subsequent channels are consecutive.
+  [[nodiscard]] std::span<const std::size_t> tree_outputs() const noexcept {
+    return static_cast<const Derived&>(*this).tree_outputs_impl();
+  }
+
+  /// weights_impl() returns M source-order multipliers, all ones if fused.
+  [[nodiscard]] std::span<const double> weights() const noexcept {
+    return static_cast<const Derived&>(*this).weights_impl();
+  }
+
+  /// bias_impl() returns D additive offsets, including implicit zeros.
+  [[nodiscard]] std::span<const double> bias() const noexcept {
+    return static_cast<const Derived&>(*this).bias_impl();
+  }
+
+  /// scale_impl() returns the common multiplier applied before adding bias.
+  [[nodiscard]] double scale() const noexcept {
+    return static_cast<const Derived&>(*this).scale_impl();
+  }
+
+  /// fuse_weights_impl() reports whether stored leaves include tree weights.
+  [[nodiscard]] bool fuse_weights() const noexcept {
+    return static_cast<const Derived&>(*this).fuse_weights_impl();
+  }
 
   /// tree_count_impl() returns M, including constant trees.
   [[nodiscard]] std::size_t tree_count() const noexcept {
@@ -140,43 +178,60 @@ class DecisionForestBase {
 
   /// Predict one row via the batch overload. Throws invalid_argument if D is
   /// not one or the row has fewer than feature_count() elements.
-  [[nodiscard]] double predict(
-      std::span<const FloatType> row,
-      Accumulation accumulation = Accumulation::Fast) const {
+  [[nodiscard]] double predict(std::span<const FloatType> row,
+                               Accumulation accumulation = Accumulation::Fast,
+                               std::size_t tree_limit = SIZE_MAX) const {
     double result;
-    predict(row, 1, row.size(), {&result, 1}, accumulation);
+    predict(row, 1, row.size(), {&result, 1}, accumulation, tree_limit);
     return result;
   }
 
-  /// predict_impl(input, rows, columns, output, accumulation) receives exactly
-  /// [rows,columns] inputs with columns >= feature_count() and writes exactly
-  /// [rows,D] scores: bias plus scale times the sum of weighted tree values.
+  /// predict_impl(input, rows, columns, output, accumulation, k) receives
+  /// exactly [rows,columns] inputs with columns >= feature_count() and writes
+  /// exactly [rows,D] scores: bias plus scale times the sum of weighted tree
+  /// values. Use source trees [0,k) without renormalization. SIZE_MAX means M,
+  /// zero returns bias. Other limits above M throw invalid_argument.
   void predict(std::span<const FloatType> input,
                std::size_t rows,
                std::size_t columns,
                std::span<double> output,
-               Accumulation accumulation = Accumulation::Fast) const {
+               Accumulation accumulation = Accumulation::Fast,
+               std::size_t tree_limit = SIZE_MAX) const {
+    const auto k = prefix(tree_limit);
     if (input.size() != input_size(rows, columns) ||
         output.size() != product(rows, output_count())) {
       throw std::invalid_argument("Invalid prediction buffer size");
     }
-    static_cast<const Derived&>(*this).predict_impl(input, rows, columns,
-                                                    output, accumulation);
+    if (!k) {
+      const auto offsets = bias();
+      while (!output.empty()) {
+        std::copy(offsets.begin(), offsets.end(), output.begin());
+        output = output.subspan(offsets.size());
+      }
+    } else if (rows) {
+      static_cast<const Derived&>(*this).predict_impl(input, rows, columns,
+                                                      output, accumulation, k);
+    }
   }
 
-  /// predict_per_tree_impl(input, rows, columns, output) takes the same input
-  /// as predict and writes exactly [rows,M,D] weighted contributions in source
-  /// tree order, without forest bias or scale.
+  /// predict_per_tree_impl(input, rows, columns, output, k) takes the same
+  /// input and prefix as predict. Writes [rows,tree_output_offsets()[k]]
+  /// stored leaf values in source order without bias, scale or separate
+  /// weights.
   void predict_per_tree(std::span<const FloatType> input,
                         std::size_t rows,
                         std::size_t columns,
-                        std::span<double> output) const {
+                        std::span<double> output,
+                        std::size_t tree_limit = SIZE_MAX) const {
+    const auto k = prefix(tree_limit);
     if (input.size() != input_size(rows, columns) ||
-        output.size() != product(product(rows, tree_count()), output_count())) {
+        output.size() != product(rows, tree_output_offsets()[k])) {
       throw std::invalid_argument("Invalid per-tree buffer size");
     }
-    static_cast<const Derived&>(*this).predict_per_tree_impl(input, rows,
-                                                             columns, output);
+    if (rows && k) {
+      static_cast<const Derived&>(*this).predict_per_tree_impl(
+          input, rows, columns, output, k);
+    }
   }
 
 #if defined(__cpp_lib_mdspan) && __cpp_lib_mdspan >= 202207L
@@ -194,12 +249,13 @@ class DecisionForestBase {
              X::rank() == 2 && (Y::rank() == 1 || Y::rank() == 2))
   void predict(std::mdspan<InputElement, X, L> input,
                std::mdspan<double, Y, R> output,
-               Accumulation accumulation = Accumulation::Fast) const {
-    predict_views<false>(input, output, accumulation);
+               Accumulation accumulation = Accumulation::Fast,
+               std::size_t tree_limit = SIZE_MAX) const {
+    predict_views<false>(input, output, accumulation, prefix(tree_limit));
   }
 
-  /// As for flat predict_per_tree, with input [N,columns] and output [N,M,D]
-  /// or [N,M] for D=1. Same layout and scratch rules as mdspan predict.
+  /// As for flat predict_per_tree, with input [N,columns] and output
+  /// [N,tree_output_offsets()[k]]. Same layout rules as mdspan predict.
   template <class InputElement,
             class X,
             detail::ForestLayout L,
@@ -207,10 +263,11 @@ class DecisionForestBase {
             detail::ForestLayout R>
     requires((std::same_as<InputElement, FloatType> ||
               std::same_as<InputElement, const FloatType>) &&
-             X::rank() == 2 && (Y::rank() == 2 || Y::rank() == 3))
+             X::rank() == 2 && Y::rank() == 2)
   void predict_per_tree(std::mdspan<InputElement, X, L> input,
-                        std::mdspan<double, Y, R> output) const {
-    predict_views<true>(input, output, {});
+                        std::mdspan<double, Y, R> output,
+                        std::size_t tree_limit = SIZE_MAX) const {
+    predict_views<true>(input, output, {}, prefix(tree_limit));
   }
 #endif
 
@@ -219,6 +276,16 @@ class DecisionForestBase {
   ~DecisionForestBase() = default;
 
  private:
+  std::size_t prefix(std::size_t limit) const {
+    if (limit == SIZE_MAX) {
+      return tree_count();
+    }
+    if (limit > tree_count()) {
+      throw std::invalid_argument("Tree limit exceeds tree count");
+    }
+    return limit;
+  }
+
   static std::size_t product(std::size_t a, std::size_t b) {
     if (b && a > SIZE_MAX / b) {
       throw std::invalid_argument("Prediction size overflow");
@@ -252,25 +319,18 @@ class DecisionForestBase {
   template <bool PerTree, class Input, class Output>
   void predict_views(Input input,
                      Output output,
-                     Accumulation accumulation) const {
+                     Accumulation accumulation,
+                     std::size_t k) const {
     const std::size_t rows = input.extent(0);
     const std::size_t columns = input.extent(1);
     const auto inputs = input_size(rows, columns);
-    const auto dimensions = output_count();
-    constexpr std::size_t axis = PerTree ? 2 : 1;
-    const std::size_t width = Output::rank() > axis ? output.extent(axis) : 1;
+    const auto dimensions = PerTree ? tree_output_offsets()[k] : output_count();
+    const std::size_t width = Output::rank() == 2 ? output.extent(1) : 1;
     if (static_cast<std::size_t>(output.extent(0)) != rows ||
         width != dimensions) {
       throw std::invalid_argument("Invalid prediction shape");
     }
-    std::size_t outputs = rows;
-    if constexpr (PerTree) {
-      if (static_cast<std::size_t>(output.extent(1)) != tree_count()) {
-        throw std::invalid_argument("Invalid tree count in output");
-      }
-      outputs = product(rows, tree_count());
-    }
-    outputs = product(outputs, dimensions);
+    const auto outputs = product(rows, dimensions);
 
     std::vector<FloatType> packed;
     const FloatType* data = input.data_handle();
@@ -291,9 +351,9 @@ class DecisionForestBase {
     std::span<double> result(
         scratch.empty() ? output.data_handle() : scratch.data(), outputs);
     if constexpr (PerTree) {
-      predict_per_tree({data, inputs}, rows, columns, result);
+      predict_per_tree({data, inputs}, rows, columns, result, k);
     } else {
-      predict({data, inputs}, rows, columns, result, accumulation);
+      predict({data, inputs}, rows, columns, result, accumulation, k);
     }
 
     if (!scratch.empty()) {
@@ -304,13 +364,7 @@ class DecisionForestBase {
         } else {
           for (std::size_t j = 0;
                j < static_cast<std::size_t>(output.extent(1)); ++j) {
-            if constexpr (Output::rank() == 2) {
-              output[i, j] = *next++;
-            } else {
-              for (std::size_t k = 0; k < dimensions; ++k) {
-                output[i, j, k] = *next++;
-              }
-            }
+            output[i, j] = *next++;
           }
         }
       }

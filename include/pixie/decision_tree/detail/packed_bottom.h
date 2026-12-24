@@ -218,25 +218,25 @@ class PackedBottomForest {
     return {std::move(trees), std::move(values)};
   }
 
-  /// Writes one selected payload per tree in forest order without allocation.
+  /// Writes selected payloads for trees [0,out.size()) without allocation.
   /// Spans must not overlap. Throws invalid_argument if row omits a source or
-  /// out.size() differs from the number of trees. Hierarchical digit planes
+  /// out.size() exceeds the number of trees. Hierarchical digit planes
   /// use the same stack space as in BottomUpForest::evaluate().
   void contributions(std::span<const T> row, std::span<double> out) const {
-    if (row.size() < core_.width_ || out.size() != roots_.size()) {
+    if (row.size() < core_.width_ || out.size() > roots_.size()) {
       throw std::invalid_argument("Invalid packed contribution dimensions");
     }
     if (core_.hierarchical_) {
       typename Core::Plane bins[Core::kPlanes];
       core_.encode_planes(row.data(), 1, row.size(), bins);
-      for (std::size_t i = 0; i < roots_.size(); ++i) {
+      for (std::size_t i = 0; i < out.size(); ++i) {
         out[i] = payload(roots_[i], bins);
       }
       return;
     }
     unsigned ranks[Core::kColumns];
     core_.encode_row(row, ranks);
-    for (std::size_t i = 0; i < roots_.size(); ++i) {
+    for (std::size_t i = 0; i < out.size(); ++i) {
       out[i] = payload(roots_[i], ranks);
     }
   }

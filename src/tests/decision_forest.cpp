@@ -749,11 +749,7 @@ TYPED_TEST(DecisionForestTest,
     rows.insert(rows.end(), {x, y, T{99}});
     const double a = x <= 1 ? 2 : -3;
     const double b = y == 7 ? 2 : -3;
-    parts.insert(parts.end(), {0, 0, -2 * a, 0});
-    parts.insert(parts.end(), {3 * b, 0, 0, 0});
-    parts.insert(parts.end(), {0, 0, 2.5, 0});
-    parts.insert(parts.end(), {0, 4 * a, 0, 0});
-    parts.insert(parts.end(), {-a, 0, 0, 0});
+    parts.insert(parts.end(), {-2 * a, 3 * b, 2.5, 4 * a, -a});
     totals.insert(totals.end(), {10 + 0.5 * (3 * b - a), 20 + 2 * a,
                                  30 + 0.5 * (2.5 - 2 * a), 40});
   }
@@ -766,7 +762,7 @@ TYPED_TEST(DecisionForestTest,
     for (size_t n : {0, 1, 17, 255, 256, 257, 513}) {
       SCOPED_TRACE(n);
       const auto input = std::span(rows).first(3 * n);
-      std::vector<double> contributions(20 * n, NAN);
+      std::vector<double> contributions(5 * n, NAN);
       forest.predict_per_tree(input, n, 3, contributions);
       for (size_t i = 0; i < contributions.size(); ++i) {
         ASSERT_EQ(contributions[i], parts[i]) << i;
@@ -934,8 +930,7 @@ DecisionForest<T> MultiOutputForest(
 }
 
 constexpr std::array<double, 6> kTotals{11, 18.5, 33, 14, 21.5, 36};
-constexpr std::array<double, 12> kContributions{2, 4,  6,  0, -7, 0,
-                                                8, 10, 12, 0, -7, 0};
+constexpr std::array<double, 8> kContributions{2, 4, 6, -7, 8, 10, 12, -7};
 
 template <class T>
 void CheckMultiOutput(const DecisionForest<T>& forest) {
@@ -950,10 +945,86 @@ void CheckMultiOutput(const DecisionForest<T>& forest) {
     forest.predict(rows, 2, 2, out, mode);
     EXPECT_EQ(out, kTotals);
   }
-  std::array<double, 12> parts;
+  std::array<double, 8> parts;
   parts.fill(NAN);
   forest.predict_per_tree(rows, 2, 2, parts);
   EXPECT_EQ(parts, kContributions);
+  EXPECT_TRUE(
+      std::ranges::equal(forest.tree_output_offsets(), std::array{0u, 3u, 4u}));
+  EXPECT_TRUE(std::ranges::equal(forest.tree_outputs(), std::array{0u, 1u}));
+  std::array<double, 6> prefix;
+  forest.predict_per_tree(rows, 2, 2, prefix, 1);
+  EXPECT_EQ(prefix, (std::array<double, 6>{2, 4, 6, 8, 10, 12}));
+  forest.predict(rows, 2, 2, prefix, Accumulation::Accurate, 1);
+  EXPECT_EQ(prefix, (std::array<double, 6>{11, 22, 33, 14, 25, 36}));
+}
+
+TYPED_TEST(DecisionForestTest, SourcePrefixesAndFusion) {
+  using T = TypeParam;
+  const Split<T> split[] = {{0, leaf(0), leaf(1), 0}};
+  const double values[] = {3, -5};
+  const double bias[] = {4, -2};
+  std::vector<T> rows(257);
+  for (size_t r = 0; r < rows.size(); ++r) {
+    rows[r] = T(r % 2);
+  }
+  for (unsigned d : {1, 2}) {
+    std::vector<Tree<T>> trees;
+    for (unsigned i = 0; i < 133; ++i) {
+      trees.push_back({split, values, (i + 1) % d, 1, double(i % 5) - 2});
+    }
+    for (auto policy : {Optimization::Balanced, Optimization::Throughput,
+                        Optimization::Scalar}) {
+      for (bool fused : {false, true}) {
+        const DecisionForest<T> forest(
+            {trees, 1, d, std::span(bias).first(d), -0.5, fused}, policy);
+        EXPECT_EQ(forest.fuse_weights(), fused);
+        EXPECT_EQ(forest.scale(), -0.5);
+        ASSERT_EQ(forest.tree_output_offsets().size(), trees.size() + 1);
+        ASSERT_EQ(forest.weights().size(), trees.size());
+        ASSERT_EQ(forest.tree_outputs().size(), trees.size());
+        forest.with_descriptor([&](ForestDescriptor<T> model) {
+          EXPECT_EQ(model.fuse_weights, fused);
+          ASSERT_EQ(model.trees.size(), trees.size());
+          for (size_t i = 0; i < trees.size(); ++i) {
+            EXPECT_EQ(forest.tree_output_offsets()[i], i);
+            EXPECT_EQ(forest.tree_outputs()[i], trees[i].output);
+            EXPECT_EQ(forest.weights()[i], fused ? 1 : trees[i].weight);
+            EXPECT_EQ(model.trees[i].weight, forest.weights()[i]);
+            EXPECT_EQ(model.trees[i].output, trees[i].output);
+            if (!fused && !trees[i].weight) {
+              EXPECT_TRUE(
+                  std::ranges::is_permutation(model.trees[i].leaves, values));
+            }
+          }
+        });
+        for (size_t k : {0, 1, 3, 31, 32, 33, 63, 64, 65, 129, 133}) {
+          std::vector<double> parts(rows.size() * k, NAN),
+              totals(rows.size() * d, NAN), expected;
+          forest.predict_per_tree(rows, rows.size(), 1, parts, k);
+          for (size_t r = 0; r < rows.size(); ++r) {
+            double sum[2]{};
+            for (size_t i = 0; i < k; ++i) {
+              const auto raw = values[r % 2];
+              ASSERT_EQ(parts[r * k + i], fused ? raw * trees[i].weight : raw);
+              sum[trees[i].output] += parts[r * k + i] * forest.weights()[i];
+            }
+            for (unsigned j = 0; j < d; ++j) {
+              expected.push_back(bias[j] - 0.5 * sum[j]);
+            }
+          }
+          for (auto mode : {Accumulation::Fast, Accumulation::Accurate}) {
+            forest.predict(rows, rows.size(), 1, totals, mode, k);
+            EXPECT_EQ(totals, expected) << k;
+          }
+        }
+        EXPECT_THROW(forest.predict({}, 0, 1, {}, Accumulation::Fast, 134),
+                     std::invalid_argument);
+        EXPECT_THROW(forest.predict_per_tree({}, 0, 1, {}, 134),
+                     std::invalid_argument);
+      }
+    }
+  }
 }
 
 TYPED_TEST(DecisionForestTest, WeightedVectorAndSingleChannelTrees) {
@@ -1036,7 +1107,7 @@ TYPED_TEST(DecisionForestTest, RejectsInvalidShapes) {
   const auto forest = MultiOutputForest<TypeParam>();
   const TypeParam rows[4]{};
   std::array<double, 6> out{};
-  std::array<double, 12> parts{};
+  std::array<double, 8> parts{};
   EXPECT_THROW((void)forest.predict(rows), std::invalid_argument);
   const size_t huge = std::numeric_limits<size_t>::max() / 2 + 1;
   EXPECT_THROW(forest.predict({}, 2, huge, out), std::invalid_argument);
@@ -1053,7 +1124,7 @@ TYPED_TEST(DecisionForestTest, RejectsInvalidShapes) {
                  std::invalid_argument);
   }
   for (int delta : {-1, 1}) {
-    std::vector<double> totals(6 + delta), contributions(12 + delta);
+    std::vector<double> totals(6 + delta), contributions(8 + delta);
     EXPECT_THROW(forest.predict(rows, 2, 2, totals), std::invalid_argument);
     EXPECT_THROW(forest.predict_per_tree(rows, 2, 2, contributions),
                  std::invalid_argument);
@@ -1063,14 +1134,13 @@ TYPED_TEST(DecisionForestTest, RejectsInvalidShapes) {
 #if defined(__cpp_lib_mdspan) && __cpp_lib_mdspan >= 202207L
 TYPED_TEST(DecisionForestTest, MdspanChecksIndividualExtents) {
   using Matrix = std::mdspan<double, std::dextents<size_t, 2>>;
-  using Tensor = std::mdspan<double, std::dextents<size_t, 3>>;
   const auto forest = MultiOutputForest<TypeParam>();
   const TypeParam rows[] = {2, 0, 1, 0};
   std::mdspan<const TypeParam, std::dextents<size_t, 2>> input(rows, 2, 2);
   std::array<double, 6> out{};
-  std::array<double, 12> parts{};
+  std::array<double, 8> parts{};
   forest.predict(input, Matrix(out.data(), 2, 3), Accumulation::Accurate);
-  forest.predict_per_tree(input, Tensor(parts.data(), 2, 2, 3));
+  forest.predict_per_tree(input, Matrix(parts.data(), 2, 4));
   EXPECT_EQ(out, kTotals);
   EXPECT_EQ(parts, kContributions);
   using ColumnMajor =
@@ -1080,7 +1150,7 @@ TYPED_TEST(DecisionForestTest, MdspanChecksIndividualExtents) {
   EXPECT_EQ(out, (std::array<double, 6>{11, 14, 18.5, 21.5, 33, 36}));
   EXPECT_THROW(forest.predict(input, Matrix(out.data(), 3, 2)),
                std::invalid_argument);
-  EXPECT_THROW(forest.predict_per_tree(input, Tensor(parts.data(), 2, 3, 2)),
+  EXPECT_THROW(forest.predict_per_tree(input, Matrix(parts.data(), 4, 2)),
                std::invalid_argument);
 }
 #endif

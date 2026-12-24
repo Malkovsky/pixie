@@ -1,0 +1,5 @@
+{
+  "jobs": 4,
+  "exclude_labels": ["heavy"],
+  "target_is_label": true
+}

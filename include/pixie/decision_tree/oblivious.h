@@ -9,6 +9,7 @@
 #include <span>
 #include <stdexcept>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 #if defined(__SSE2__)
@@ -34,7 +35,8 @@ struct ObliviousLevel {
 
 /// Borrowed tree with 2^depth leaves. A right turn at level i sets bit i
 /// of the leaf index, starting with bit zero at the root. No levels means
-/// one constant leaf.
+/// one constant leaf. Leaves are row-major [2^depth, D], where D is the
+/// forest's output count. Keep both spans valid through construction.
 template <class T>
 struct ObliviousTree {
   std::span<const ObliviousLevel<T>> levels;
@@ -42,7 +44,7 @@ struct ObliviousTree {
   double weight = 1;
 };
 
-/// Immutable single-output forest with explicit symmetric topology.
+/// Immutable symmetric forest. Every tree contributes to all outputs.
 template <class T>
 class ObliviousForest final : public DecisionForestBase<ObliviousForest<T>, T> {
   static_assert(std::is_same_v<T, float> || std::is_same_v<T, double>);
@@ -60,13 +62,34 @@ class ObliviousForest final : public DecisionForestBase<ObliviousForest<T>, T> {
   explicit ObliviousForest(std::span<const ObliviousTree<T>> trees,
                            double bias = 0,
                            double scale = 1)
-      : bias_(bias), scale_(scale) {
+      : ObliviousForest(trees, {&bias, 1}, scale, true) {}
+
+  /// Copies trees and bias. Each leaf must have D = bias.size() values.
+  /// Throws invalid_argument for D = 0, size overflow or invalid trees as
+  /// above. When fuse_weights is false, per-tree predictions retain the
+  /// original leaf values and only aggregate predictions apply weights.
+  ObliviousForest(std::span<const ObliviousTree<T>> trees,
+                  std::span<const double> bias,
+                  double scale,
+                  bool fuse_weights)
+      : bias_(bias.begin(), bias.end()), scale_(scale), fused_(fuse_weights) {
+    if (bias.empty() || trees.size() > SIZE_MAX / bias.size()) {
+      throw std::invalid_argument("Invalid oblivious output dimensions");
+    }
+    offsets_.reserve(trees.size() + 1);
+    offsets_.push_back(0);
+    outputs_.resize(trees.size());
+    weights_.reserve(trees.size());
+    trees_.reserve(trees.size());
     for (const auto& tree : trees) {
       const auto depth = tree.levels.size();
       if (depth >= std::numeric_limits<std::size_t>::digits ||
-          tree.leaves.size() != (std::size_t{1} << depth)) {
+          bias.size() > (SIZE_MAX >> depth) ||
+          tree.leaves.size() != (bias.size() << depth)) {
         throw std::invalid_argument("Expected 2^depth oblivious leaves");
       }
+      offsets_.push_back(offsets_.back() + bias.size());
+      weights_.push_back(fused_ ? 1 : tree.weight);
       trees_.push_back({levels_.size(), depth, values_.size()});
       for (const auto& level : tree.levels) {
         if (level.feature == UINT32_MAX || std::isnan(level.threshold) ||
@@ -78,8 +101,13 @@ class ObliviousForest final : public DecisionForestBase<ObliviousForest<T>, T> {
         levels_.push_back(level);
       }
       for (double value : tree.leaves) {
-        values_.push_back(tree.weight * value);
+        values_.push_back(fused_ ? tree.weight * value : value);
       }
+    }
+    // SIMD reductions gather one scalar per leaf without a weight multiply.
+    if (bias.size() != 1 || !std::all_of(weights_.begin(), weights_.end(),
+                                         [](double w) { return w == 1; })) {
+      return;
     }
 #if defined(__SSE2__)
     if constexpr (std::is_same_v<T, float>) {
@@ -124,6 +152,23 @@ class ObliviousForest final : public DecisionForestBase<ObliviousForest<T>, T> {
       compile_bins();
     }
 #endif
+  }
+
+  /// Calls callback once with source-order tree views valid only during the
+  /// call. Fused trees expose weighted leaves and unit weights.
+  template <class Callback>
+  decltype(auto) with_trees(Callback&& callback) const {
+    std::vector<ObliviousTree<T>> views;
+    views.reserve(trees_.size());
+    for (std::size_t t = 0; t < trees_.size(); ++t) {
+      const auto& tree = trees_[t];
+      views.push_back(
+          {std::span(levels_).subspan(tree.start, tree.depth),
+           std::span(values_).subspan(tree.base, bias_.size() << tree.depth),
+           weights_[t]});
+    }
+    return std::forward<Callback>(callback)(
+        std::span<const ObliviousTree<T>>(views));
   }
 
  private:
@@ -211,7 +256,9 @@ class ObliviousForest final : public DecisionForestBase<ObliviousForest<T>, T> {
   }
 #if defined(__AVX512F__) && defined(__AVX512BW__)
   template <unsigned Depth>
-  void reduce_bins(const std::uint8_t (*bins)[64], double* out) const {
+  void reduce_bins(const std::uint8_t (*bins)[64],
+                   double* out,
+                   std::size_t limit) const {
     __m512d sum[8]{};
     auto select = [&](const ByteTree& b) {
       auto ids = _mm512_setzero_si512();
@@ -222,7 +269,7 @@ class ObliviousForest final : public DecisionForestBase<ObliviousForest<T>, T> {
       }
       return ids;
     };
-    for (std::size_t t = 0; t < codes_.size(); ++t) {
+    for (std::size_t t = 0; t < limit; ++t) {
       alignas(64) std::uint8_t idx[64];
       _mm512_store_si512(idx, select(codes_[t]));
       for (unsigned g = 0; g < 8; ++g) {
@@ -271,10 +318,12 @@ class ObliviousForest final : public DecisionForestBase<ObliviousForest<T>, T> {
     }
   }
   template <unsigned Depth>
-  void reduce_bins(const std::uint8_t (*bins)[64], double* out) const {
+  void reduce_bins(const std::uint8_t (*bins)[64],
+                   double* out,
+                   std::size_t limit) const {
     for (unsigned start : {0u, 32u}) {
       __m256d sum[8]{};
-      for (std::size_t t = 0; t < codes_.size(); ++t) {
+      for (std::size_t t = 0; t < limit; ++t) {
         const auto& b = codes_[t];
         auto ids = _mm256_setzero_si256();
         for (unsigned i = 0; i < Depth; ++i) {
@@ -301,7 +350,10 @@ class ObliviousForest final : public DecisionForestBase<ObliviousForest<T>, T> {
 #endif
 #if (defined(__AVX512F__) && defined(__AVX512BW__)) || defined(__AVX2__)
   template <unsigned Depth>
-  void quantized(const T* x, std::size_t width, double* out) const {
+  void quantized(const T* x,
+                 std::size_t width,
+                 double* out,
+                 std::size_t limit) const {
     alignas(64) std::uint8_t bins[256][64];
     for (unsigned f = 0; f < columns_.size(); ++f) {
       const auto& column = columns_[f];
@@ -325,22 +377,37 @@ class ObliviousForest final : public DecisionForestBase<ObliviousForest<T>, T> {
       }
 #endif
     }
-    reduce_bins<Depth>(bins, out);
-    if (bias_ != 0 || scale_ != 1) {
+    reduce_bins<Depth>(bins, out, limit);
+    if (bias_[0] != 0 || scale_ != 1) {
       for (unsigned i = 0; i < 64; ++i) {
-        out[i] = bias_ + scale_ * out[i];
+        out[i] = bias_[0] + scale_ * out[i];
       }
     }
   }
 #endif
   std::size_t max_depth_ = 0;
   std::size_t width_ = 0;
-  double bias_, scale_;
+  std::vector<std::size_t> offsets_, outputs_;
+  std::vector<double> weights_, bias_;
+  double scale_;
+  bool fused_;
 
   std::size_t feature_count_impl() const noexcept { return width_; }
-  std::size_t output_count_impl() const noexcept { return 1; }
+  std::size_t output_count_impl() const noexcept { return bias_.size(); }
   std::size_t tree_count_impl() const noexcept { return trees_.size(); }
-  std::size_t leaf_count_impl() const noexcept { return values_.size(); }
+  std::size_t leaf_count_impl() const noexcept {
+    return values_.size() / bias_.size();
+  }
+  std::span<const std::size_t> tree_output_offsets_impl() const noexcept {
+    return offsets_;
+  }
+  std::span<const std::size_t> tree_outputs_impl() const noexcept {
+    return outputs_;
+  }
+  std::span<const double> weights_impl() const noexcept { return weights_; }
+  std::span<const double> bias_impl() const noexcept { return bias_; }
+  double scale_impl() const noexcept { return scale_; }
+  bool fuse_weights_impl() const noexcept { return fused_; }
   std::size_t size_bytes_impl() const noexcept {
     auto bytes = columns_.capacity() * sizeof(Column) +
                  codes_.capacity() * sizeof(ByteTree);
@@ -353,11 +420,13 @@ class ObliviousForest final : public DecisionForestBase<ObliviousForest<T>, T> {
     return bytes + trees_.capacity() * sizeof(Program) +
            levels_.capacity() * sizeof(ObliviousLevel<T>) +
            blocks_.capacity() * sizeof(Block) +
-           values_.capacity() * sizeof(double);
+           (offsets_.capacity() + outputs_.capacity()) * sizeof(std::size_t) +
+           (values_.capacity() + weights_.capacity() + bias_.capacity()) *
+               sizeof(double);
   }
 
 #if defined(__SSE2__)
-  double single(const float* row) const {
+  double single(const float* row, std::size_t limit) const {
     double sum = 0;
 #if defined(__AVX512F__)
     // Both banks together cover every feature, including short final rows.
@@ -388,7 +457,7 @@ class ObliviousForest final : public DecisionForestBase<ObliviousForest<T>, T> {
 #endif
     std::size_t t = 0;
 #if defined(__AVX512F__)
-    for (; t + 1 < trees_.size(); t += 2) {
+    for (; t + 1 < limit; t += 2) {
       const auto& a = blocks_[t / 2];
       auto f = _mm512_maskz_cvtepu8_epi32(
           65535,
@@ -399,7 +468,7 @@ class ObliviousForest final : public DecisionForestBase<ObliviousForest<T>, T> {
       sum += values_[trees_[t + 1].base + (id >> 8)];
     }
 #endif
-    for (; t < trees_.size(); ++t) {
+    for (; t < limit; ++t) {
       const auto& b = blocks_[t / kPack];
       auto offset = (t % kPack) * 8;
 #if defined(__AVX2__)
@@ -443,11 +512,14 @@ class ObliviousForest final : public DecisionForestBase<ObliviousForest<T>, T> {
 #endif
       sum += values_[trees_[t].base + id];
     }
-    return bias_ + scale_ * sum;
+    return bias_[0] + scale_ * sum;
   }
 
   template <unsigned Depth>
-  void batch(const float* input, std::size_t width, double* out) const {
+  void batch(const float* input,
+             std::size_t width,
+             double* out,
+             std::size_t limit) const {
     // Transpose once per 16 rows. Each lane then builds its own leaf index.
     alignas(64) float columns[32][16];
     for (std::size_t c = 0; c < width_; ++c) {
@@ -457,7 +529,7 @@ class ObliviousForest final : public DecisionForestBase<ObliviousForest<T>, T> {
     }
 #if defined(__AVX512F__)
     auto a = _mm512_setzero_pd(), b = _mm512_setzero_pd();
-    for (std::size_t t = 0; t < trees_.size(); ++t) {
+    for (std::size_t t = 0; t < limit; ++t) {
       const auto& block = blocks_[t / kPack];
       auto id = _mm512_setzero_si512();
       for (unsigned i = 0; i < Depth; ++i) {
@@ -481,7 +553,7 @@ class ObliviousForest final : public DecisionForestBase<ObliviousForest<T>, T> {
 #elif defined(__AVX2__)
     auto a = _mm256_setzero_pd(), b = _mm256_setzero_pd();
     auto c = _mm256_setzero_pd(), d = _mm256_setzero_pd();
-    for (std::size_t t = 0; t < trees_.size(); ++t) {
+    for (std::size_t t = 0; t < limit; ++t) {
       const auto& block = blocks_[t];
       auto lo = _mm256_setzero_ps(), hi = _mm256_setzero_ps();
       for (unsigned i = 0; i < Depth; ++i) {
@@ -512,7 +584,7 @@ class ObliviousForest final : public DecisionForestBase<ObliviousForest<T>, T> {
 #else
     for (unsigned r = 0; r < 16; r += 4) {
       auto a = _mm_setzero_pd(), b = _mm_setzero_pd();
-      for (std::size_t t = 0; t < trees_.size(); ++t) {
+      for (std::size_t t = 0; t < limit; ++t) {
         const auto& block = blocks_[t];
         auto id = _mm_setzero_si128();
         for (unsigned i = 0; i < Depth; ++i) {
@@ -532,30 +604,42 @@ class ObliviousForest final : public DecisionForestBase<ObliviousForest<T>, T> {
       _mm_storeu_pd(out + r + 2, b);
     }
 #endif
-    if (bias_ != 0 || scale_ != 1) {
+    if (bias_[0] != 0 || scale_ != 1) {
       for (unsigned r = 0; r < 16; ++r) {
-        out[r] = bias_ + scale_ * out[r];
+        out[r] = bias_[0] + scale_ * out[r];
       }
     }
   }
 #endif
 
-  template <bool PerTree, bool Accurate>
+  template <bool PerTree, bool Accurate, bool Scalar = false>
   void score(std::span<const T> input,
              std::size_t rows,
              std::size_t width,
-             std::span<double> out) const {
+             std::span<double> out,
+             std::size_t limit) const {
+    if constexpr (!Scalar) {
+      if (bias_.size() == 1) {
+        return score<PerTree, Accurate, true>(input, rows, width, out, limit);
+      }
+    }
+    const auto dimensions = Scalar ? 1 : bias_.size();
+    const auto stride = PerTree ? offsets_[limit] : dimensions;
     constexpr std::size_t block = 64;
+    std::conditional_t<Scalar, std::array<double, block>, std::vector<double>>
+        correction;
+    if constexpr (Accurate && !Scalar) {
+      correction.resize(std::min(rows, block) * dimensions);
+    }
     while (rows) {
       const auto n = std::min(rows, block);
-      std::array<double, block> correction;
       if constexpr (Accurate) {
-        std::fill_n(correction.begin(), n, 0.);
+        std::fill_n(correction.begin(), n * dimensions, 0.);
       }
       if constexpr (!PerTree) {
-        std::fill_n(out.begin(), n, 0.);
+        std::fill_n(out.begin(), n * dimensions, 0.);
       }
-      for (std::size_t t = 0; t < trees_.size(); ++t) {
+      for (std::size_t t = 0; t < limit; ++t) {
         const auto& tree = trees_[t];
         std::array<std::size_t, block> index;
         std::fill_n(index.begin(), n, 0);
@@ -572,27 +656,37 @@ class ObliviousForest final : public DecisionForestBase<ObliviousForest<T>, T> {
           }
         }
         for (std::size_t r = 0; r < n; ++r) {
-          const double value = values_[tree.base + index[r]];
+          const auto* leaf = values_.data() + tree.base + index[r] * dimensions;
           if constexpr (PerTree) {
-            out[r * trees_.size() + t] = value;
-          } else if constexpr (Accurate) {
-            detail::AddCompensated(out[r], correction[r], value);
+            std::copy_n(leaf, dimensions,
+                        out.data() + r * stride + t * dimensions);
           } else {
-            out[r] += value;
+            for (std::size_t d = 0; d < dimensions; ++d) {
+              const auto j = r * stride + d;
+              const double value = weights_[t] * leaf[d];
+              if constexpr (Accurate) {
+                detail::AddCompensated(out[j], correction[j], value);
+              } else {
+                out[j] += value;
+              }
+            }
           }
         }
       }
       if constexpr (!PerTree) {
         for (std::size_t r = 0; r < n; ++r) {
-          if constexpr (Accurate) {
-            out[r] += correction[r];
+          for (std::size_t d = 0; d < dimensions; ++d) {
+            const auto j = r * stride + d;
+            if constexpr (Accurate) {
+              out[j] += correction[j];
+            }
+            out[j] = bias_[d] + scale_ * out[j];
           }
-          out[r] = bias_ + scale_ * out[r];
         }
       }
       rows -= n;
       input = input.subspan(n * width);
-      out = out.subspan(PerTree ? n * trees_.size() : n);
+      out = out.subspan(n * stride);
     }
   }
 
@@ -600,16 +694,17 @@ class ObliviousForest final : public DecisionForestBase<ObliviousForest<T>, T> {
                     std::size_t rows,
                     std::size_t width,
                     std::span<double> out,
-                    Accumulation mode) const {
+                    Accumulation mode,
+                    std::size_t limit) const {
 #if (defined(__AVX512F__) && defined(__AVX512BW__)) || defined(__AVX2__)
     if (mode == Accumulation::Fast && !codes_.empty()) {
       while (rows >= 64) {
         if (max_depth_ <= 5) {
-          quantized<5>(input.data(), width, out.data());
+          quantized<5>(input.data(), width, out.data(), limit);
         } else if (max_depth_ == 6) {
-          quantized<6>(input.data(), width, out.data());
+          quantized<6>(input.data(), width, out.data(), limit);
         } else {
-          quantized<8>(input.data(), width, out.data());
+          quantized<8>(input.data(), width, out.data(), limit);
         }
         rows -= 64;
         input = input.subspan(64 * width);
@@ -624,31 +719,32 @@ class ObliviousForest final : public DecisionForestBase<ObliviousForest<T>, T> {
         for (; rows - r >= 16; r += 16) {
           auto x = input.data() + r * width;
           if (max_depth_ <= 5) {
-            batch<5>(x, width, out.data() + r);
+            batch<5>(x, width, out.data() + r, limit);
           } else if (max_depth_ == 6) {
-            batch<6>(x, width, out.data() + r);
+            batch<6>(x, width, out.data() + r, limit);
           } else {
-            batch<8>(x, width, out.data() + r);
+            batch<8>(x, width, out.data() + r, limit);
           }
         }
         for (; r < rows; ++r) {
-          out[r] = single(input.data() + r * width);
+          out[r] = single(input.data() + r * width, limit);
         }
         return;
       }
     }
 #endif
     if (mode == Accumulation::Accurate) {
-      score<false, true>(input, rows, width, out);
+      score<false, true>(input, rows, width, out, limit);
     } else {
-      score<false, false>(input, rows, width, out);
+      score<false, false>(input, rows, width, out, limit);
     }
   }
   void predict_per_tree_impl(std::span<const T> input,
                              std::size_t rows,
                              std::size_t width,
-                             std::span<double> out) const {
-    score<true, false>(input, rows, width, out);
+                             std::span<double> out,
+                             std::size_t limit) const {
+    score<true, false>(input, rows, width, out, limit);
   }
 };
 }  // namespace pixie::decision_tree
