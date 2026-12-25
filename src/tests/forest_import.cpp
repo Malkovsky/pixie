@@ -109,6 +109,139 @@ XGBoostModel XGStump() {
   return input;
 }
 
+TEST(ForestImport, XGBoostObjectiveLinks) {
+  auto input = XGStump();
+  input.base_score = {0.25f};
+  for (auto objective :
+       {"reg:squarederror", "reg:linear", "reg:squaredlogerror",
+        "reg:absoluteerror", "reg:pseudohubererror", "reg:quantileerror",
+        "binary:logitraw", "binary:hinge", "multi:softprob", "multi:softmax",
+        "rank:pairwise", "rank:ndcg", "rank:map"}) {
+    input.objective = objective;
+    EXPECT_EQ(Predict<float>(ImportXGBoost(input), {1}, 0), Scores{0.25})
+        << objective;
+  }
+  for (auto objective : {"count:poisson", "reg:gamma", "reg:tweedie",
+                         "survival:cox", "survival:aft"}) {
+    input.objective = objective;
+    EXPECT_EQ(ImportXGBoost(input).bias()[0], std::log(0.25f)) << objective;
+  }
+  input.base_score = {0};
+  EXPECT_THROW((void)ImportXGBoost(input), std::invalid_argument);
+  input.objective = "reg:logistic";
+  for (float score : {0.f, 1.f}) {
+    input.base_score = {score};
+    EXPECT_THROW((void)ImportXGBoost(input), std::invalid_argument);
+  }
+}
+
+TEST(ForestImport, XGBoostRejectsInconsistentLayout) {
+  auto reject = [](const XGBoostModel& input) {
+    EXPECT_THROW((void)ImportXGBoost(input), std::invalid_argument);
+  };
+  for (auto version :
+       {std::vector<int>{3}, {0, 0, 0}, {4, 0, 0}, {3, -1, 0}, {3, 0, -1}}) {
+    auto input = XGStump();
+    input.version = version;
+    reject(input);
+  }
+  for (int channel : {-1, 1}) {
+    auto input = XGStump();
+    input.tree_info = {channel};
+    reject(input);
+  }
+  auto input = XGStump();
+  input.num_parallel_tree = 0;
+  reject(input);
+  input.num_parallel_tree = 2;
+  reject(input);
+  input.num_parallel_tree = 1;
+  input.num_target = 0;
+  reject(input);
+  input.num_target = 2;
+  reject(input);
+  input.num_class = 2;
+  reject(input);
+  input.num_target = 1;
+  input.trees[0].size_leaf_vector = 3;
+  reject(input);
+  input.trees[0].size_leaf_vector = 2;
+  input.version = {1, 0, 0};
+  reject(input);
+  input = XGStump();
+  input.booster = "dart";
+  for (float weight : {-1.f, INFINITY}) {
+    input.weight_drop = {weight};
+    reject(input);
+  }
+  input = XGStump();
+  input.tree_info.clear();
+  reject(input);
+  input.trees.clear();
+  reject(input);
+}
+
+TEST(ForestImport, XGBoostRejectsMismatchedNodeArrays) {
+  auto reject = [](auto mutate) {
+    auto input = XGStump();
+    mutate(input.trees[0]);
+    EXPECT_THROW((void)ImportXGBoost(input), std::invalid_argument);
+  };
+  reject([](auto& t) { t.right_children.pop_back(); });
+  reject([](auto& t) { t.default_left.pop_back(); });
+  reject([](auto& t) { t.split_indices.pop_back(); });
+  reject([](auto& t) { t.split_conditions.pop_back(); });
+  reject([](auto& t) { t.split_type = {0}; });
+  reject([](auto& t) { t.base_weights = {1}; });
+  reject([](auto& t) { t.default_left[0] = 2; });
+  reject([](auto& t) { t.right_children[2] = 0; });
+  reject([](auto& t) { t.split_type = {0, 1, 0}; });
+  reject([](auto& t) { t.categories_sizes = {1}; });
+  reject([](auto& t) { t.categories_segments = {0}; });
+  reject([](auto& t) { t.left_children[0] = -1; });
+  reject([](auto& t) { t.left_children = {-1, 2, -1}; });
+  for (int bad : {-2, 3}) {
+    reject([&](auto& t) { t.left_children[0] = bad; });
+    reject([&](auto& t) { t.right_children[0] = bad; });
+    reject([&](auto& t) { t.split_indices[0] = bad; });
+  }
+  reject([](auto& t) { t.split_type = {1, 0, 0}; });
+  reject([](auto& t) { t.categories = {1}; });
+  reject([](auto& t) { t.split_conditions[1] = INFINITY; });
+}
+
+TEST(ForestImport, LightGBMRejectsMalformedArraysAndCategories) {
+  auto reject = [](auto mutate) {
+    auto input = LightStump(1, 0);
+    auto& t = input.trees.front();
+    t.cat_threshold = {1};
+    t.cat_boundaries = {0, 1};
+    mutate(t);
+    EXPECT_THROW((void)ImportLightGBM(input), std::invalid_argument);
+  };
+  reject([](auto& t) { t.cat_boundaries = {1, 1}; });
+  reject([](auto& t) { t.cat_boundaries = {0, 2}; });
+  reject([](auto& t) { t.cat_boundaries = {0, 0, 1}; });
+  reject([](auto& t) { t.cat_boundaries = {0, 2, 1}; });
+  reject([](auto& t) { t.threshold.clear(); });
+  reject([](auto& t) { t.left_child.clear(); });
+  reject([](auto& t) { t.right_child.clear(); });
+  reject([](auto& t) { t.decision_type.clear(); });
+  for (int bad : {-1, 12}) {
+    reject([&](auto& t) { t.decision_type[0] = bad; });
+    reject([&](auto& t) { t.split_feature[0] = bad; });
+  }
+  auto input = LightStump(0, 0);
+  input.num_tree_per_iteration = 0;
+  EXPECT_THROW((void)ImportLightGBM(input), std::invalid_argument);
+  input.num_tree_per_iteration = 2;
+  EXPECT_THROW((void)ImportLightGBM(input), std::invalid_argument);
+  input.num_class = 2;
+  EXPECT_THROW((void)ImportLightGBM(input), std::invalid_argument);
+  input.trees.clear();
+  EXPECT_THROW((void)ImportLightGBM(input), std::invalid_argument);
+}
+
 TEST(ForestImport, XGBoostStrictCutAndBaseMargins) {
   auto input = XGStump();
   input.objective = "binary:logistic";
@@ -135,6 +268,20 @@ TEST(ForestImport, XGBoostMembershipAndDefaultAreIndependent) {
   tree.categories_segments = {0};
   tree.categories_sizes = {2};
   tree.categories = {1, 16777215};
+  for (int bad : {-1, 1}) {
+    tree.categories_segments[0] = bad;
+    EXPECT_THROW((void)ImportXGBoost(input), std::invalid_argument);
+  }
+  tree.categories_segments[0] = 0;
+  tree.categories_sizes[0] = 0;
+  EXPECT_THROW((void)ImportXGBoost(input), std::invalid_argument);
+  tree.categories_sizes[0] = 2;
+  tree.categories_nodes[0] = 1;
+  EXPECT_THROW((void)ImportXGBoost(input), std::invalid_argument);
+  tree.categories_nodes[0] = 0;
+  tree.categories[0] = -1;
+  EXPECT_THROW((void)ImportXGBoost(input), std::invalid_argument);
+  tree.categories[0] = 1;
   EXPECT_EQ(Predict<float>(ImportXGBoost(input), {0, 1, 2, 16777215, NAN}),
             (Scores{1, 2, 1, 2, 1}));
   tree.default_left[0] = 0;
@@ -192,6 +339,30 @@ TEST(ForestImport, XGBoostVectorLeavesAndUnsupportedVariants) {
   EXPECT_THROW((void)ImportXGBoost(input), std::invalid_argument);
 }
 
+TEST(ForestImport, RejectInvalidSymmetricExports) {
+  CatBoostModel input;
+  input.num_feature = 1;
+  input.float_features = {{0, 0, "AsIs"}};
+  input.bias = {1, 2};
+  input.trees.emplace_back().leaf_values = {3, 4};
+  auto reject = [&](auto mutate) {
+    auto invalid = input;
+    mutate(invalid);
+    EXPECT_THROW((void)ImportCatBoost(invalid), std::invalid_argument);
+  };
+  reject([](auto& m) { m.feature_names = {"a", "b"}; });
+  reject([](auto& m) { m.scale = INFINITY; });
+  reject([](auto& m) { m.bias.clear(); });
+  reject([](auto& m) { m.bias[0] = NAN; });
+  reject([](auto& m) { m.float_features[0].flat_feature_index = 1; });
+  reject([](auto& m) { m.float_features.push_back({1, 0, "AsFalse"}); });
+  reject([](auto& m) { m.float_features[0].nan_value_treatment = "invalid"; });
+  reject([](auto& m) { m.trees[0].leaf_values.pop_back(); });
+  reject([](auto& m) { m.trees[0].leaf_values.clear(); });
+  reject([](auto& m) { m.trees[0].leaf_values[0] = NAN; });
+  reject([](auto& m) { m.trees[0].splits.resize(64); });
+}
+
 TEST(ForestImport, CatBoostLevelsAndVectorLeaves) {
   CatBoostModel input;
   input.num_feature = 3;
@@ -225,6 +396,19 @@ TEST(ForestImport, CatBoostAsymmetricTopology) {
   const auto model = ImportCatBoost(input);
   EXPECT_FALSE(model.is_oblivious());
   EXPECT_EQ(Predict<float>(model, {NAN, -1, 1, 2}), (Scores{4, 4, 6, 8}));
+  auto reject = [&](auto mutate) {
+    auto invalid = input;
+    mutate(invalid.trees.front());
+    EXPECT_THROW((void)ImportCatBoost(invalid), std::invalid_argument);
+  };
+  reject([](auto& t) { t.splits.resize(1); });
+  reject([](auto& t) { t.leaf_values = {1}; });
+  reject([](auto& t) { t.nodes[1].right = 2; });
+  reject([](auto& t) { t.nodes[1].value.clear(); });
+  reject([](auto& t) { t.nodes[0].value = {1}; });
+  reject([](auto& t) { t.nodes[0].left = 5; });
+  reject([](auto& t) { t.nodes[0].left = -2; });
+  reject([](auto& t) { t.nodes[0].right = -2; });
   tree.nodes[0].right = 5;
   EXPECT_THROW((void)ImportCatBoost(input), std::invalid_argument);
   tree.nodes[0].right = 2;
