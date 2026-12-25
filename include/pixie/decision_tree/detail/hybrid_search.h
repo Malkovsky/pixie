@@ -7,8 +7,13 @@
 #include <type_traits>
 #include <vector>
 
-#if defined(__AVX512F__) && defined(__AVX512BW__)
+#if (defined(__AVX512F__) && defined(__AVX512BW__)) || \
+    (defined(__aarch64__) && defined(__ARM_NEON))
+#if defined(__AVX512F__)
 #include <immintrin.h>
+#else
+#include <arm_neon.h>
+#endif
 
 #include "pixie/decision_tree/detail/cohort.h"
 
@@ -67,27 +72,36 @@ class HybridSearch {
 
   // Requires a prepared nonempty table. Write 64 ranks, reserving 255 for NaN.
   void encode(const T* p, std::size_t width, std::uint8_t* out) const {
+    encode_n(p, width, out, 64);
+  }
+
+  // Requires count to be a multiple of 16 in [16, 64].
+  void encode_n(const T* p,
+                std::size_t width,
+                std::uint8_t* out,
+                unsigned count) const {
     switch (bits_) {
       case 1:
-        return run<1>(p, width, out);
+        return run<1>(p, width, out, count);
       case 2:
-        return run<2>(p, width, out);
+        return run<2>(p, width, out, count);
       case 3:
-        return run<3>(p, width, out);
+        return run<3>(p, width, out, count);
       case 4:
-        return run<4>(p, width, out);
+        return run<4>(p, width, out, count);
       case 5:
-        return run<5>(p, width, out);
+        return run<5>(p, width, out, count);
       case 6:
-        return run<6>(p, width, out);
+        return run<6>(p, width, out, count);
       case 7:
-        return run<7>(p, width, out);
+        return run<7>(p, width, out, count);
       default:
-        return run<8>(p, width, out);
+        return run<8>(p, width, out, count);
     }
   }
 
  private:
+#if defined(__AVX512F__) && defined(__AVX512BW__)
   static __m512i splat(Key x) {
     if constexpr (kFloat) {
       return _mm512_set1_epi32(x);
@@ -161,9 +175,9 @@ class HybridSearch {
     }
   }
   template <unsigned B>
-  void run(const T* p, std::size_t w, std::uint8_t* out) const {
+  void run(const T* p, std::size_t w, std::uint8_t* out, unsigned count) const {
 #pragma GCC unroll 8
-    for (unsigned i = 0; i < 64; i += kLanes) {
+    for (unsigned i = 0; i < count; i += kLanes) {
       const auto q = p + i * w;
       __m512i x;
       unsigned nan;
@@ -198,6 +212,193 @@ class HybridSearch {
       }
     }
   }
+#else
+  // Advance four NEON vectors together so each 64-byte TBL bank loads once.
+  template <unsigned N>
+  static inline void step_plane_f32(const std::int32_t* p,
+                                    const int32x4_t (&x)[4],
+                                    const uint32x4_t (&idx)[4],
+                                    uint32x4_t (&next)[4]) {
+    if constexpr (N == 1) {
+      const int32x4_t key = vdupq_n_s32(*p);
+      for (unsigned g = 0; g < 4; ++g) {
+        next[g] = vsubq_u32(next[g], vcgeq_s32(x[g], key));
+      }
+    } else if constexpr (N <= 64) {
+      constexpr unsigned kBlocks = (N + 15) / 16;
+      uint8x16x4_t tbl[kBlocks];
+      const auto* bytes = reinterpret_cast<const std::uint8_t*>(p);
+      for (unsigned b = 0; b < kBlocks; ++b) {
+        tbl[b] = vld1q_u8_x4(bytes + 64 * b);
+      }
+      const uint32x4_t base_bytes = vdupq_n_u32(0x03020100u);
+      for (unsigned g = 0; g < 4; ++g) {
+        const uint8x16_t bidx =
+            vreinterpretq_u8_u32(vmlaq_n_u32(base_bytes, idx[g], 0x04040404u));
+        uint8x16_t res = vqtbl4q_u8(tbl[0], bidx);
+        for (unsigned b = 1; b < kBlocks; ++b) {
+          res = vqtbx4q_u8(res, tbl[b], veorq_u8(bidx, vdupq_n_u8(64 * b)));
+        }
+        next[g] =
+            vsubq_u32(next[g], vcgeq_s32(x[g], vreinterpretq_s32_u8(res)));
+      }
+    } else {
+      for (unsigned g = 0; g < 4; ++g) {
+        const int32x4_t key = {
+            p[vgetq_lane_u32(idx[g], 0)], p[vgetq_lane_u32(idx[g], 1)],
+            p[vgetq_lane_u32(idx[g], 2)], p[vgetq_lane_u32(idx[g], 3)]};
+        next[g] = vsubq_u32(next[g], vcgeq_s32(x[g], key));
+      }
+    }
+  }
+
+  template <unsigned N, unsigned B>
+  static inline void descend_f32(const std::int32_t* base,
+                                 const int32x4_t (&x)[4],
+                                 uint32x4_t (&idx)[4]) {
+    constexpr unsigned shift = step(N, B);
+    const auto* p = base + N - 1;
+    uint32x4_t next[4];
+    for (unsigned g = 0; g < 4; ++g) {
+      next[g] = vshlq_n_u32(idx[g], shift);
+    }
+    step_plane_f32<N>(p, x, idx, next);
+    if constexpr (shift == 2) {
+      step_plane_f32<N>(p + N, x, idx, next);
+      step_plane_f32<N>(p + 2 * N, x, idx, next);
+    }
+    for (unsigned g = 0; g < 4; ++g) {
+      idx[g] = next[g];
+    }
+    if constexpr (B > shift) {
+      descend_f32<N << shift, B - shift>(base, x, idx);
+    }
+  }
+
+  template <unsigned N>
+  static inline void step_plane_f64(const std::int64_t* p,
+                                    const int64x2_t (&x)[4],
+                                    const uint64x2_t (&idx)[4],
+                                    uint64x2_t (&next)[4]) {
+    if constexpr (N == 1) {
+      const int64x2_t key = vdupq_n_s64(*p);
+      for (unsigned g = 0; g < 4; ++g) {
+        next[g] = vsubq_u64(next[g], vcgeq_s64(x[g], key));
+      }
+    } else if constexpr (N <= 32) {
+      constexpr unsigned kBlocks = (N + 7) / 8;
+      uint8x16x4_t tbl[kBlocks];
+      const auto* bytes = reinterpret_cast<const std::uint8_t*>(p);
+      for (unsigned b = 0; b < kBlocks; ++b) {
+        tbl[b] = vld1q_u8_x4(bytes + 64 * b);
+      }
+      const uint8x16_t base_bytes =
+          vreinterpretq_u8_u64(vdupq_n_u64(0x0706050403020100ULL));
+      const uint8x16_t rep_mask = vreinterpretq_u8_u64(
+          vcombine_u64(vcreate_u64(0ULL), vcreate_u64(0x0808080808080808ULL)));
+      for (unsigned g = 0; g < 4; ++g) {
+        const uint8x16_t rep =
+            vqtbl1q_u8(vreinterpretq_u8_u64(idx[g]), rep_mask);
+        const uint8x16_t bidx = vaddq_u8(base_bytes, vshlq_n_u8(rep, 3));
+        uint8x16_t res = vqtbl4q_u8(tbl[0], bidx);
+        for (unsigned b = 1; b < kBlocks; ++b) {
+          res = vqtbx4q_u8(res, tbl[b], veorq_u8(bidx, vdupq_n_u8(64 * b)));
+        }
+        next[g] =
+            vsubq_u64(next[g], vcgeq_s64(x[g], vreinterpretq_s64_u8(res)));
+      }
+    } else {
+      for (unsigned g = 0; g < 4; ++g) {
+        const int64x2_t key = {p[vgetq_lane_u64(idx[g], 0)],
+                               p[vgetq_lane_u64(idx[g], 1)]};
+        next[g] = vsubq_u64(next[g], vcgeq_s64(x[g], key));
+      }
+    }
+  }
+
+  template <unsigned N, unsigned B>
+  static inline void descend_f64(const std::int64_t* base,
+                                 const int64x2_t (&x)[4],
+                                 uint64x2_t (&idx)[4]) {
+    constexpr unsigned shift = step(N, B);
+    const auto* p = base + N - 1;
+    uint64x2_t next[4];
+    for (unsigned g = 0; g < 4; ++g) {
+      next[g] = vshlq_n_u64(idx[g], shift);
+    }
+    step_plane_f64<N>(p, x, idx, next);
+    if constexpr (shift == 2) {
+      step_plane_f64<N>(p + N, x, idx, next);
+      step_plane_f64<N>(p + 2 * N, x, idx, next);
+    }
+    for (unsigned g = 0; g < 4; ++g) {
+      idx[g] = next[g];
+    }
+    if constexpr (B > shift) {
+      descend_f64<N << shift, B - shift>(base, x, idx);
+    }
+  }
+
+  template <unsigned B>
+  void run(const T* p, std::size_t w, std::uint8_t* out, unsigned count) const {
+    if constexpr (kFloat) {
+      const uint32x4_t sign_bit = vdupq_n_u32(0x80000000u);
+      const uint32x4_t nan_rank = vdupq_n_u32(255u);
+      for (unsigned i = 0; i < count; i += 16) {
+        int32x4_t x[4];
+        uint32x4_t ord[4];
+        uint32x4_t idx[4]{};
+        for (unsigned g = 0; g < 4; ++g) {
+          const auto* q = p + (i + 4 * g) * w;
+          const float32x4_t v =
+              w == 1 ? vld1q_f32(q)
+                     : float32x4_t{q[0], q[w], q[2 * w], q[3 * w]};
+          ord[g] = vceqq_f32(v, v);
+          const int32x4_t r = vreinterpretq_s32_f32(v);
+          const int32x4_t flipped = vreinterpretq_s32_u32(
+              vsubq_u32(sign_bit, vreinterpretq_u32_s32(r)));
+          x[g] = vbslq_s32(vcltzq_s32(r), flipped, r);
+        }
+        descend_f32<1, B>(keys_.data(), x, idx);
+        for (unsigned g = 0; g < 4; ++g) {
+          idx[g] = vbslq_u32(ord[g], idx[g], nan_rank);
+        }
+        const uint16x8_t p01 =
+            vcombine_u16(vmovn_u32(idx[0]), vmovn_u32(idx[1]));
+        const uint16x8_t p23 =
+            vcombine_u16(vmovn_u32(idx[2]), vmovn_u32(idx[3]));
+        vst1q_u8(out + i, vcombine_u8(vmovn_u16(p01), vmovn_u16(p23)));
+      }
+    } else {
+      const uint64x2_t sign_bit = vdupq_n_u64(0x8000000000000000ULL);
+      const uint64x2_t nan_rank = vdupq_n_u64(255ULL);
+      for (unsigned i = 0; i < count; i += 8) {
+        int64x2_t x[4];
+        uint64x2_t ord[4];
+        uint64x2_t idx[4]{};
+        for (unsigned g = 0; g < 4; ++g) {
+          const auto* q = p + (i + 2 * g) * w;
+          const float64x2_t v = w == 1 ? vld1q_f64(q) : float64x2_t{q[0], q[w]};
+          ord[g] = vceqq_f64(v, v);
+          const int64x2_t r = vreinterpretq_s64_f64(v);
+          const int64x2_t flipped = vreinterpretq_s64_u64(
+              vsubq_u64(sign_bit, vreinterpretq_u64_s64(r)));
+          x[g] = vbslq_s64(vcltzq_s64(r), flipped, r);
+        }
+        descend_f64<1, B>(keys_.data(), x, idx);
+        for (unsigned g = 0; g < 4; ++g) {
+          idx[g] = vbslq_u64(ord[g], idx[g], nan_rank);
+        }
+        const uint32x4_t p01 =
+            vcombine_u32(vmovn_u64(idx[0]), vmovn_u64(idx[1]));
+        const uint32x4_t p23 =
+            vcombine_u32(vmovn_u64(idx[2]), vmovn_u64(idx[3]));
+        const uint16x8_t p16 = vcombine_u16(vmovn_u32(p01), vmovn_u32(p23));
+        vst1_u8(out + i, vmovn_u16(p16));
+      }
+    }
+  }
+#endif
 };
 }  // namespace pixie::decision_tree::detail
 #endif
