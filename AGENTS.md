@@ -16,7 +16,8 @@ Current library families are:
 - static range-minimum-query (RMQ) indexes;
 - rooted-tree encodings (LOUDS, balanced parentheses, DFUDS, and ForestCover);
 - aligned owning storage, read-only storage views, and mapped-file resources;
-- storage-backed wavelet-tree indexes.
+- storage-backed wavelet-tree indexes;
+- decision tree inference for general and oblivious forests (`decision_tree`).
 
 Planned additions include FM-indexes, compressed suffix arrays, and other
 succinct data structures.
@@ -318,7 +319,7 @@ run them in another build. Plain CTest runs both sets.
 
 The registered test executables are `bit_algorithms_unittests`,
 `rank_select_tests`, `benchmark_tests`, `test_rmm`,
-`tree_tests`, `wavelet_tree_tests`, `storage_tests`,
+`tree_tests`, `decision_tree_tests`, `wavelet_tree_tests`, `storage_tests`,
 `serialization_tests`, `integer_vector_tests`, `excess_positions_tests`,
 `excess_record_lows_tests`, `rmq_tests`, `permutation_tests`,
 `permutable_sequence_tests`, `sorted_sequence_tests`, and `bit_sequence_tests`.
