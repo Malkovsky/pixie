@@ -13,6 +13,7 @@ jobs:
     env:
       CC: gcc
       CXX: g++
+      SCCACHE_GHA_ENABLED: "true"
     strategy:
       fail-fast: false
       matrix:
@@ -24,6 +25,11 @@ jobs:
 
     steps:
     - uses: actions/checkout@v4
+
+    - name: Set up sccache
+      uses: mozilla-actions/sccache-action@v0.0.11
+      with:
+        version: "v0.23.0"
 
     - name: Create Build Directory
       run: mkdir build

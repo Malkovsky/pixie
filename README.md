@@ -29,7 +29,7 @@ The project is AI-friendly and heavily AI-assisted especially in low-level kerne
 
 ## Getting started
 
-Pixie requires C++20 and CMake 3.18 or newer. It is a header-only library and
+Pixie requires C++20 and CMake 3.25 or newer. It is a header-only library and
 is intended to be used via CMake FetchContent and the `pixie::pixie` target:
 
 ```cmake
@@ -64,6 +64,20 @@ const auto minimum = rmq.range_min(1, 6); // 1
 ---
 
 ## Tests and benchmarks
+
+Standalone Pixie builds automatically use an installed `sccache`, or `ccache`
+when `sccache` is unavailable. All configure presets enable
+`PIXIE_COMPILER_CACHE`; builds also work when neither tool is installed.
+Explicit `CMAKE_C_COMPILER_LAUNCHER` and `CMAKE_CXX_COMPILER_LAUNCHER` settings,
+including empty values, take precedence. Pixie does not select launchers when
+included by another project.
+
+To disable automatic discovery or select a specific launcher:
+
+```bash
+cmake --preset release -DPIXIE_COMPILER_CACHE=OFF
+cmake --preset release -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+```
 
 Pixie's headers select kernels from the consuming target's compiler flags.
 Use the same ISA flags throughout a program that includes Pixie's headers.
