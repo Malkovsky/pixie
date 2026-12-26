@@ -27,13 +27,18 @@ class Tpht : public MutableMapBase<uint64_t, uint64_t, Tpht<Fixed, Flattened>> {
 
   Tpht operator=(const Tpht<Fixed, Flattened>& other) = delete;
 
-  Tpht(Tpht<Fixed, Flattened>&& other) { swap(*this, other); }
+  Tpht(Tpht<Fixed, Flattened>&& other): inner(other.inner) { 
+    other.inner = nullptr;
+  }
 
   void operator=(Tpht<Fixed, Flattened>&& other) { swap(*this, other); }
 
   Tpht() : Tpht(8) {}
 
   ~Tpht() {
+    if (!this->inner) {
+      return;
+    }
     if constexpr (Flattened) {
       flatten_tpht64_destroy(inner);
     } else {

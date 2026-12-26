@@ -12,179 +12,157 @@ enum class DomainHit {
   Random,  // Keys are unpredictably present or not present
 };
 
-template <typename T>
-using ProduceMap = std::function<T()>;
+void dedup(std::vector<uint64_t> &vec) {
+  std::sort(vec.begin(), vec.end());
+  vec.erase(std::unique(vec.begin(), vec.end()), vec.end());
+}
 
-template <typename T>
-using RunWorkload = std::function<void(T&)>;
+std::vector<uint64_t> random_keys(size_t n, std::mt19937_64 &rng) {
+  std::vector<uint64_t> result;
+  result.reserve(n);
+  std::uniform_int_distribution<uint64_t> dst;
+  while (result.size() < n) {
+    for (size_t i = result.size(); i < n; ++i) {
+      result.push_back(dst(rng));
+    }
+    dedup(result);
+  }
+  return result;
+}
 
-template <typename T>
-void run_benchmark(benchmark::State& state,
-                   ProduceMap<T> pm,
-                   RunWorkload<T> rw) {
+template<DomainHit Hit>
+std::vector<bool> balanced_mask(size_t n, std::mt19937_64 &rng) {
+  std::vector<bool> result(n);
+  for (size_t i = 0; i < n / 2; ++i) {
+    if constexpr(Hit == DomainHit::Miss) {
+      result[i + n / 2] = true;
+    } else {
+      result[i] = true;
+    }
+  }
+  if constexpr(Hit == DomainHit::Random) {
+    std::reverse(result.begin() + n / 4, result.begin() + 3 * n / 4);
+    std::shuffle(result.begin(), result.begin() + n / 2, rng);
+  }
+  return result;
+}
+
+template<typename T, DomainHit Hit>
+std::pair<T, std::vector<uint64_t>> prepare_map(size_t n, std::mt19937_64 &rng) {
+  T mp(n);
+  std::vector<uint64_t> keys = random_keys(n, rng);
+  std::vector<bool> mask = balanced_mask<Hit>(n, rng);
+  for (size_t i = 0; i < n; ++i) {
+    if (mask[i]) {
+      mp.put_unchecked(keys[i], keys[i]);
+    }
+  }
+  return std::make_pair(std::move(mp), std::move(keys));
+}
+
+template<typename T>
+void put_workload(T& map, std::vector<uint64_t>& keys) {
+  size_t n = keys.size();
+  for (size_t i = 0; i < n / 2; ++i) {
+    map.put(keys[i], keys[i]);
+  }
+}
+
+template<typename T>
+void get_workload(T& map, std::vector<uint64_t>& keys) {
+  size_t n = keys.size();
+  uint64_t vsum = 0, val;
+  for (size_t i = 0; i < n / 2; ++i) {
+    if (map.get(keys[i], &val)) {
+      vsum += val;
+    }
+  }
+  benchmark::DoNotOptimize(vsum);
+}
+
+template<typename T>
+void update_workload(T& map, std::vector<uint64_t>& keys) {
+  size_t n = keys.size();
+  for (size_t i = 0; i < n / 2; ++i) {
+    map.update(keys[i], keys[i]);
+  }
+}
+
+template<typename T>
+void erase_workload(T& map, std::vector<uint64_t>& keys) {
+  size_t n = keys.size();
+  for (size_t i = 0; i < n / 2; ++i) {
+    map.erase(keys[i]);
+  }
+}
+
+template<typename T, DomainHit Hit, typename Workload>
+void bench(benchmark::State& state, Workload workload) {
+  size_t n = state.range(0);
+  std::mt19937_64 rng(0xbadd1e);
   for (auto _ : state) {
     state.PauseTiming();
     {
-      T map = pm();
+      auto [map, keys] = prepare_map<T, Hit>(n, rng);
       state.ResumeTiming();
-      rw(map);
+      workload(map, keys);
       state.PauseTiming();
       benchmark::DoNotOptimize(map);
     }
     state.ResumeTiming();
   }
+  state.SetItemsProcessed(state.iterations() * (n / 2));
 }
 
-std::pair<uint64_t, uint64_t> random_balanced_mask(std::mt19937_64& rng) {
-  static std::uniform_int_distribution<uint64_t> dstm;
-  static std::uniform_int_distribution<uint8_t> dstl(0, 63);
-  auto m1 = dstm(rng);
-  auto shift = dstl(rng);
-  auto m2 = (~m1 >> shift) | (~m1 << (64 - shift));
-  return {m1, m2};
-}
-
-template <typename T>
-T random_half_filled(size_t n, std::mt19937_64& rng) {
-  T map(n);
-  std::uniform_int_distribution<uint64_t> dst;
-  for (uint64_t i = 0; i < n; i += (1 << 7)) {
-    auto [m1, m2] = random_balanced_mask(rng);
-    for (int j = 0; j < 1 << 6; ++j) {
-      if (m1 >> j & 1) {
-        map.put_unchecked(i + j, i + j);
+template<typename T>
+void put_unchecked_benchmark(benchmark::State& state) {
+  size_t n = state.range(0);
+  std::mt19937_64 rng(0xbadd1e);
+  for (auto _ : state) {
+    state.PauseTiming();
+    {
+      T map(n);
+      auto keys = random_keys(n, rng);
+      state.ResumeTiming();
+      for (auto key: keys) {
+        map.put_unchecked(key, key);
       }
+      state.PauseTiming();
+      benchmark::DoNotOptimize(map);
     }
-    for (int j = 0; j < 1 << 6; ++j) {
-      if (m2 >> j & 1) {
-        map.put_unchecked(i + j + (1 << 6), i + j + (1 << 6));
-      }
-    }
+    state.ResumeTiming();
   }
-  return map;
-}
-
-template <typename T>
-T first_half_filled(size_t n) {
-  T map(n);
-  std::uniform_int_distribution<uint64_t> dst;
-  for (uint64_t i = 0; i < n / 2; ++i) {
-    map.put_unchecked(i, i);
-  }
-  return map;
-}
-
-template <typename T>
-T second_half_filled(size_t n) {
-  T map(n);
-  std::uniform_int_distribution<uint64_t> dst;
-  for (uint64_t i = n / 2; i < n; ++i) {
-    map.put_unchecked(i, i);
-  }
-  return map;
-}
-
-template <typename T>
-void put_unchecked_empty(benchmark::State& state) {
-  uint64_t n = state.range(0);
-  uint64_t key = n;
-  T map;
-  run_benchmark<T>(
-      state, [&]() { return T(state.range(0)); },
-      [&](T& map) {
-        for (uint64_t i = 0; i < n; ++i) {
-          map.put_unchecked(key, key);
-          ++key;
-          benchmark::DoNotOptimize(map);
-        }
-      });
   state.SetItemsProcessed(state.iterations() * n);
 }
 
 template <typename T, DomainHit Hit>
-T produce_map(size_t n, std::mt19937_64& rng) {
-  if constexpr (Hit == DomainHit::Random) {
-    return random_half_filled<T>(n, rng);
-  } else {
-    if constexpr (Hit == DomainHit::Hit) {
-      return first_half_filled<T>(n);
-    } else {
-      return second_half_filled<T>(n);
-    }
-  }
-}
-
-template <typename T>
-using Workload = std::function<void(T&, uint64_t, uint64_t)>;
-
-template <typename T>
-Workload<T> put_workload = [](T& map, uint64_t key, uint64_t value) {
-  map.put(key, value);
-  benchmark::DoNotOptimize(map);
-};
-
-template <typename T>
-Workload<T> update_workload = [](T& map, uint64_t key, uint64_t value) {
-  map.update(key, value);
-  benchmark::DoNotOptimize(map);
-};
-
-template <typename T>
-Workload<T> erase_workload = [](T& map, uint64_t key, uint64_t) {
-  map.erase(key);
-  benchmark::DoNotOptimize(map);
-};
-
-template <typename T>
-Workload<T> get_workload = [](T& map, uint64_t key, uint64_t value) {
-  map.get(key, &value);
-  benchmark::DoNotOptimize(map);
-  benchmark::DoNotOptimize(value);
-};
-
-template <typename T, DomainHit Hit>
-void generic_benchmark(benchmark::State& state, Workload<T> Wl) {
-  size_t n = state.range(0);
-  std::mt19937_64 rng(228);
-  run_benchmark<T>(
-      state, [&]() { return produce_map<T, Hit>(n, rng); },
-      [&](T& map) {
-        uint64_t key = 0, value = 0;
-        for (uint64_t i = 0; i < n / 2; ++i) {
-          Wl(map, key++, value++);
-        }
-      });
-  state.SetItemsProcessed(state.iterations() * (n / 2));
-}
-
-template <typename T, DomainHit Hit>
 void put_benchmark(benchmark::State& state) {
-  generic_benchmark<T, Hit>(state, put_workload<T>);
+  bench<T, Hit>(state, put_workload<T>);
 }
 
 template <typename T, DomainHit Hit>
 void update_benchmark(benchmark::State& state) {
-  generic_benchmark<T, Hit>(state, update_workload<T>);
+  bench<T, Hit>(state, update_workload<T>);
 }
 
 template <typename T, DomainHit Hit>
 void erase_benchmark(benchmark::State& state) {
-  generic_benchmark<T, Hit>(state, erase_workload<T>);
+  bench<T, Hit>(state, erase_workload<T>);
 }
 
 template <typename T, DomainHit Hit>
 void get_benchmark(benchmark::State& state) {
-  generic_benchmark<T, Hit>(state, get_workload<T>);
+  bench<T, Hit>(state, get_workload<T>);
 }
 
 void register_benchmark(const std::string name,
                         benchmark::internal::Function* fn) {
-  benchmark::RegisterBenchmark(name, fn)->RangeMultiplier(2)->Range(1 << 13, 1 << 25);
+  benchmark::RegisterBenchmark(name, fn)->Range(1 << 8, 1 << 25);
 }
 
 template <typename T>
 void register_map(std::string name) {
-  register_benchmark(name + "/put-unchecked/miss", &put_unchecked_empty<T>);
+  register_benchmark(name + "/put-unchecked/miss", &put_unchecked_benchmark<T>);
   register_benchmark(name + "/put/hit", &put_benchmark<T, DomainHit::Hit>);
   register_benchmark(name + "/put/miss", &put_benchmark<T, DomainHit::Miss>);
   register_benchmark(name + "/put/random",
