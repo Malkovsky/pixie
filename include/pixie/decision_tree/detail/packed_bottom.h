@@ -429,29 +429,30 @@ class PackedBottomForest {
                               std::size_t width,
                               std::span<double> out) const {
     std::size_t pos = 0;
-    for (const unsigned chunk : {64u, 32u, 16u}) {
-      for (; count - pos >= chunk; pos += chunk) {
-        alignas(64) Byte fast_ranks[Core::kColumns][64];
-        for (std::size_t j = 0; j < core_.columns_.size(); ++j) {
-          const auto& col = core_.columns_[j];
-          if (!col.search.empty()) {
-            col.search.encode_n(rows.data() + pos * width + col.source, width,
-                                fast_ranks[j], chunk);
-          }
-        }
-        for (unsigned r = 0; r < chunk; ++r) {
-          unsigned ranks[2 * Core::kColumns];
-          const auto* row = rows.data() + (pos + r) * width;
-          for (std::size_t j = 0; j < core_.columns_.size(); ++j) {
-            const auto& col = core_.columns_[j];
-            const unsigned rank = col.search.empty() ? col.rank(row[col.source])
-                                                     : fast_ranks[j][r];
-            ranks[j] = rank > col.cuts.size() ? 0 : rank;
-            ranks[j + Core::kColumns] = rank;
-          }
-          out[pos + r] = interleaved_ranks(ranks);
+    while (count - pos >= 16) {
+      const unsigned chunk = static_cast<unsigned>(
+          std::min<std::size_t>(64, (count - pos) & ~std::size_t{15}));
+      alignas(64) Byte fast_ranks[Core::kColumns][64];
+      for (std::size_t j = 0; j < core_.columns_.size(); ++j) {
+        const auto& col = core_.columns_[j];
+        if (!col.search.empty()) {
+          col.search.encode_n(rows.data() + pos * width + col.source, width,
+                              fast_ranks[j], chunk);
         }
       }
+      for (unsigned r = 0; r < chunk; ++r) {
+        unsigned ranks[2 * Core::kColumns];
+        const auto* row = rows.data() + (pos + r) * width;
+        for (std::size_t j = 0; j < core_.columns_.size(); ++j) {
+          const auto& col = core_.columns_[j];
+          const unsigned rank =
+              col.search.empty() ? col.rank(row[col.source]) : fast_ranks[j][r];
+          ranks[j] = rank > col.cuts.size() ? 0 : rank;
+          ranks[j + Core::kColumns] = rank;
+        }
+        out[pos + r] = interleaved_ranks(ranks);
+      }
+      pos += chunk;
     }
     for (; pos < count; ++pos) {
       out[pos] = interleaved(rows.subspan(pos * width, width));
@@ -712,7 +713,7 @@ class PackedBottomForest {
                 const auto& ctile = tiles_[cur];
                 const auto& ctree = core_.trees_[cur];
                 const auto* cops = core_.ops_.data() + ctile.op;
-                unsigned cid = ctree.count ? kLeaves + ctree.count - 1 : 0;
+                unsigned cid = kLeaves + ctree.count - 1;
                 while (cid >= kLeaves) {
                   const auto& cop = cops[cid - kLeaves];
                   const unsigned col_idx = cop.index();

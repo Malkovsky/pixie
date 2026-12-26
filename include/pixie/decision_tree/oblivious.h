@@ -877,21 +877,14 @@ class ObliviousForest final : public DecisionForestBase<ObliviousForest<T>, T> {
 #if (defined(__AVX512F__) && defined(__AVX512BW__)) || defined(__AVX2__) || \
     (defined(__aarch64__) && defined(__ARM_NEON))
     if (mode == Accumulation::Fast && !codes_.empty()) {
-      while (rows >= 64) {
-        if (max_depth_ <= 5) {
-          quantized<5>(input.data(), width, out.data(), limit);
-        } else if (max_depth_ == 6) {
-          quantized<6>(input.data(), width, out.data(), limit);
-        } else {
-          quantized<8>(input.data(), width, out.data(), limit);
-        }
-        rows -= 64;
-        input = input.subspan(64 * width);
-        out = out.subspan(64);
-      }
 #if defined(__aarch64__) && defined(__ARM_NEON)
-      if (blocks_.empty() && rows >= 16) {
-        const unsigned chunk = rows >= 48 ? 48 : (rows >= 32 ? 32 : 16);
+      const std::size_t min_rows = blocks_.empty() ? 16 : 64;
+#else
+      constexpr std::size_t min_rows = 64;
+#endif
+      while (rows >= min_rows) {
+        const unsigned chunk = static_cast<unsigned>(
+            std::min<std::size_t>(64, rows & ~std::size_t{15}));
         if (max_depth_ <= 5) {
           quantized<5>(input.data(), width, out.data(), limit, chunk);
         } else if (max_depth_ == 6) {
@@ -903,7 +896,6 @@ class ObliviousForest final : public DecisionForestBase<ObliviousForest<T>, T> {
         input = input.subspan(chunk * width);
         out = out.subspan(chunk);
       }
-#endif
     }
 #endif
 #if defined(__SSE2__) || (defined(__aarch64__) && defined(__ARM_NEON))

@@ -208,9 +208,45 @@ TYPED_TEST(DecisionForestTest, ObliviousBatchMatchesSourceLevels) {
   for (unsigned depth = 1; depth <= 8; ++depth) {
     check(depth, 16, 64);
   }
+  check(5, 16, 85);
+  check(6, 16, 100);
+  check(8, 16, 115);
   check(0, 16, 143);  // Mixed depths 0 through 8.
   check(8, 254, 257);
   check(8, 255, 257);
+}
+
+TYPED_TEST(DecisionForestTest, WidthThresholdsMatchScalar) {
+  using T = TypeParam;
+  for (unsigned width : {6u, 10u, 16u, 34u}) {
+    SCOPED_TRACE(width);
+    std::vector<Split<T>> splits(width);
+    std::vector<Tree<T>> trees;
+    const double leaves[] = {1.25, -0.75};
+    for (unsigned f = 0; f < width; ++f) {
+      splits[f] = {f,
+                   leaf(0),
+                   leaf(1),
+                   T(f),
+                   f & 1 ? Comparison::Less : Comparison::LessEqual,
+                   f & 2 ? MissingDirection::Right : MissingDirection::Left};
+      trees.push_back({std::span(splits).subspan(f, 1), leaves});
+    }
+    const ForestDescriptor<T> desc{.trees = trees, .feature_count = width};
+    const DecisionForest<T> fast(desc, Optimization::Balanced);
+    const DecisionForest<T> scalar(desc, Optimization::Scalar);
+    std::vector<T> rows(71 * width);
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+      rows[i] = i % 19 == 0 ? std::numeric_limits<T>::quiet_NaN()
+                            : T(int(i % (width + 3)) - 1);
+    }
+    for (std::size_t n : {8u, 24u, 71u}) {
+      std::vector<double> out(n, NAN), expected(n, NAN);
+      fast.predict(std::span(rows).first(n * width), n, width, out);
+      scalar.predict(std::span(rows).first(n * width), n, width, expected);
+      EXPECT_EQ(out, expected);
+    }
+  }
 }
 
 TYPED_TEST(DecisionForestTest, HybridSearchMatchesScalarAtCutBoundaries) {

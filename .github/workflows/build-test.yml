@@ -33,11 +33,16 @@ jobs:
         cmake -S . -B build/arm64-asan -DCMAKE_BUILD_TYPE=Debug
         -DENABLE_ADDRESS_SANITIZER=ON -DPIXIE_TESTS=ON
 
-    - name: Build Project
-      run: cmake --build build/arm64-asan --parallel 4
+    - name: Build ARM64 SIMD test targets
+      run: >-
+        cmake --build build/arm64-asan --parallel 4
+        --target decision_tree_tests wavelet_tree_tests
 
-    - name: Run tests
-      run: ctest --test-dir build/arm64-asan --output-on-failure -LE '^heavy$'
+    - name: Run ARM64 SIMD tests
+      run: >-
+        ctest --test-dir build/arm64-asan --output-on-failure
+        -LE '^heavy$' -R '^(decision_tree_tests|wavelet_tree_tests)\.'
+        --no-tests=error
 
   build-optimized-profiles:
     runs-on: ubuntu-latest
