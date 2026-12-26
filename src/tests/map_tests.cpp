@@ -60,7 +60,6 @@ void multiple() {
   map2.put(3, 103);
   EXPECT_EQ(map.size(), 2);
   EXPECT_EQ(map2.size(), 1);
-  printf("goooo\n");
   EXPECT_TRUE(map.get(1, &val));
   EXPECT_EQ(val, 101);
   EXPECT_TRUE(map.get(2, &val));

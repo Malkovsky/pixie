@@ -1,7 +1,7 @@
 #pragma once
 
 #include <pixie/map.h>
-#include <pixie/map/tpht/tpht.h>
+#include "tpht.h"
 
 namespace pixie {
 template <bool Fixed, bool Flattened>
