@@ -8,8 +8,10 @@ on:
 
 jobs:
   coverage:
-    name: ${{ matrix.variant == 'native' && 'coverage' || 'coverage (SSE2)' }}
-    runs-on: ubuntu-latest
+    name: >-
+      ${{ matrix.variant == 'native' && 'coverage' ||
+          (matrix.variant == 'sse2' && 'coverage (SSE2)' || 'coverage (ARM64)') }}
+    runs-on: ${{ matrix.os }}
     env:
       CC: gcc
       CXX: g++
@@ -19,8 +21,13 @@ jobs:
         include:
           - variant: native
             build_directory: coverage
+            os: ubuntu-latest
           - variant: sse2
             build_directory: coverage-sse2
+            os: ubuntu-latest
+          - variant: arm64
+            build_directory: coverage-arm64
+            os: ubuntu-24.04-arm
 
     steps:
     - uses: actions/checkout@v4

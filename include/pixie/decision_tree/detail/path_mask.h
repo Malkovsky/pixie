@@ -15,6 +15,8 @@
 
 #if defined(__AVX512F__) || defined(__AVX2__) || defined(__SSE2__)
 #include <immintrin.h>
+#elif defined(__aarch64__) && defined(__ARM_NEON)
+#include <arm_neon.h>
 #endif
 
 #include "pixie/decision_tree/detail/validate.h"
@@ -103,6 +105,10 @@ class PathMaskForest {
       auto* in = reinterpret_cast<const __m128i*>(src + i);
       const auto mask = _mm_or_si128(_mm_loadu_si128(out), _mm_loadu_si128(in));
       _mm_storeu_si128(out, mask);
+    }
+#elif defined(__aarch64__) && defined(__ARM_NEON)
+    for (; i + 4 <= n; i += 4) {
+      vst1q_u32(dst + i, vorrq_u32(vld1q_u32(dst + i), vld1q_u32(src + i)));
     }
 #endif
     for (; i < n; ++i) {
@@ -266,7 +272,8 @@ class PathMaskForest {
     return bytes;
   }
 
-#if defined(__AVX2__) && !defined(__AVX512F__)
+#if defined(__AVX512F__) || defined(__AVX2__) || \
+    (defined(__aarch64__) && defined(__ARM_NEON))
   static void reduce_bins(Mask* failed,
                           const Mask* const* sources,
                           std::size_t used,
@@ -274,6 +281,18 @@ class PathMaskForest {
     // Only the tail needs a separate zero fill.
     std::size_t k = 0;
     for (; k + 32 <= n; k += 32) {
+#if defined(__AVX512F__)
+      __m512i masks[2]{};
+      for (std::size_t j = 0; j < used; ++j) {
+        const auto* in = sources[j] + k;
+        for (int i = 0; i < 2; ++i) {
+          masks[i] = _mm512_or_si512(masks[i], _mm512_loadu_si512(in + 16 * i));
+        }
+      }
+      for (int i = 0; i < 2; ++i) {
+        _mm512_store_si512(failed + k + 16 * i, masks[i]);
+      }
+#elif defined(__AVX2__)
       auto* out = reinterpret_cast<__m256i*>(failed + k);
       __m256i masks[4]{};
       for (std::size_t j = 0; j < used; ++j) {
@@ -285,6 +304,18 @@ class PathMaskForest {
       for (int i = 0; i < 4; ++i) {
         _mm256_store_si256(out + i, masks[i]);
       }
+#else
+      uint32x4_t masks[8]{};
+      for (std::size_t j = 0; j < used; ++j) {
+        const Mask* in = sources[j] + k;
+        for (int i = 0; i < 8; ++i) {
+          masks[i] = vorrq_u32(masks[i], vld1q_u32(in + 4 * i));
+        }
+      }
+      for (int i = 0; i < 8; ++i) {
+        vst1q_u32(failed + k + 4 * i, masks[i]);
+      }
+#endif
     }
     if (k != n) {
       std::fill_n(failed + k, n - k, 0);
@@ -303,7 +334,8 @@ class PathMaskForest {
                       std::size_t base,
                       std::size_t n,
                       Mask* failed) {
-#if defined(__AVX2__) && !defined(__AVX512F__)
+#if defined(__AVX512F__) || defined(__AVX2__) || \
+    (defined(__aarch64__) && defined(__ARM_NEON))
     constexpr std::size_t capacity = 32;
     const Mask* sources[capacity];
     std::size_t used = 0;
@@ -314,7 +346,8 @@ class PathMaskForest {
       const auto bin = table.bin(row[table.feature]);
       if (bin != 0) {
         const auto* src = table.masks.data() + (bin - 1) * count + base;
-#if defined(__AVX2__) && !defined(__AVX512F__)
+#if defined(__AVX512F__) || defined(__AVX2__) || \
+    (defined(__aarch64__) && defined(__ARM_NEON))
         if (used < capacity) {
           sources[used++] = src;
           if (used == capacity) {
@@ -326,7 +359,8 @@ class PathMaskForest {
         exclude(failed, src, n);
       }
     }
-#if defined(__AVX2__) && !defined(__AVX512F__)
+#if defined(__AVX512F__) || defined(__AVX2__) || \
+    (defined(__aarch64__) && defined(__ARM_NEON))
     if (used < capacity) {
       reduce_bins(failed, sources, used, n);
     }
