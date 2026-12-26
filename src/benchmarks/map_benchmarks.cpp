@@ -12,12 +12,12 @@ enum class DomainHit {
   Random,  // Keys are unpredictably present or not present
 };
 
-void dedup(std::vector<uint64_t> &vec) {
+void dedup(std::vector<uint64_t>& vec) {
   std::sort(vec.begin(), vec.end());
   vec.erase(std::unique(vec.begin(), vec.end()), vec.end());
 }
 
-std::vector<uint64_t> random_keys(size_t n, std::mt19937_64 &rng) {
+std::vector<uint64_t> random_keys(size_t n, std::mt19937_64& rng) {
   std::vector<uint64_t> result;
   result.reserve(n);
   std::uniform_int_distribution<uint64_t> dst;
@@ -30,25 +30,26 @@ std::vector<uint64_t> random_keys(size_t n, std::mt19937_64 &rng) {
   return result;
 }
 
-template<DomainHit Hit>
-std::vector<bool> balanced_mask(size_t n, std::mt19937_64 &rng) {
+template <DomainHit Hit>
+std::vector<bool> balanced_mask(size_t n, std::mt19937_64& rng) {
   std::vector<bool> result(n);
   for (size_t i = 0; i < n / 2; ++i) {
-    if constexpr(Hit == DomainHit::Miss) {
+    if constexpr (Hit == DomainHit::Miss) {
       result[i + n / 2] = true;
     } else {
       result[i] = true;
     }
   }
-  if constexpr(Hit == DomainHit::Random) {
+  if constexpr (Hit == DomainHit::Random) {
     std::reverse(result.begin() + n / 4, result.begin() + 3 * n / 4);
     std::shuffle(result.begin(), result.begin() + n / 2, rng);
   }
   return result;
 }
 
-template<typename T, DomainHit Hit>
-std::pair<T, std::vector<uint64_t>> prepare_map(size_t n, std::mt19937_64 &rng) {
+template <typename T, DomainHit Hit>
+std::pair<T, std::vector<uint64_t>> prepare_map(size_t n,
+                                                std::mt19937_64& rng) {
   T mp(n);
   std::vector<uint64_t> keys = random_keys(n, rng);
   std::vector<bool> mask = balanced_mask<Hit>(n, rng);
@@ -60,7 +61,7 @@ std::pair<T, std::vector<uint64_t>> prepare_map(size_t n, std::mt19937_64 &rng) 
   return std::make_pair(std::move(mp), std::move(keys));
 }
 
-template<typename T>
+template <typename T>
 void put_workload(T& map, std::vector<uint64_t>& keys) {
   size_t n = keys.size();
   for (size_t i = 0; i < n / 2; ++i) {
@@ -68,7 +69,7 @@ void put_workload(T& map, std::vector<uint64_t>& keys) {
   }
 }
 
-template<typename T>
+template <typename T>
 void get_workload(T& map, std::vector<uint64_t>& keys) {
   size_t n = keys.size();
   uint64_t vsum = 0, val;
@@ -80,7 +81,7 @@ void get_workload(T& map, std::vector<uint64_t>& keys) {
   benchmark::DoNotOptimize(vsum);
 }
 
-template<typename T>
+template <typename T>
 void update_workload(T& map, std::vector<uint64_t>& keys) {
   size_t n = keys.size();
   for (size_t i = 0; i < n / 2; ++i) {
@@ -88,7 +89,7 @@ void update_workload(T& map, std::vector<uint64_t>& keys) {
   }
 }
 
-template<typename T>
+template <typename T>
 void erase_workload(T& map, std::vector<uint64_t>& keys) {
   size_t n = keys.size();
   for (size_t i = 0; i < n / 2; ++i) {
@@ -96,7 +97,7 @@ void erase_workload(T& map, std::vector<uint64_t>& keys) {
   }
 }
 
-template<typename T, DomainHit Hit, typename Workload>
+template <typename T, DomainHit Hit, typename Workload>
 void bench(benchmark::State& state, Workload workload) {
   size_t n = state.range(0);
   std::mt19937_64 rng(0xbadd1e);
@@ -114,7 +115,7 @@ void bench(benchmark::State& state, Workload workload) {
   state.SetItemsProcessed(state.iterations() * (n / 2));
 }
 
-template<typename T>
+template <typename T>
 void put_unchecked_benchmark(benchmark::State& state) {
   size_t n = state.range(0);
   std::mt19937_64 rng(0xbadd1e);
@@ -124,7 +125,7 @@ void put_unchecked_benchmark(benchmark::State& state) {
       T map(n);
       auto keys = random_keys(n, rng);
       state.ResumeTiming();
-      for (auto key: keys) {
+      for (auto key : keys) {
         map.put_unchecked(key, key);
       }
       state.PauseTiming();

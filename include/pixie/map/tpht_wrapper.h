@@ -1,6 +1,7 @@
 #pragma once
 
 #include <pixie/map.h>
+
 #include "tpht.h"
 
 namespace pixie {
@@ -27,7 +28,7 @@ class Tpht : public MutableMapBase<uint64_t, uint64_t, Tpht<Fixed, Flattened>> {
 
   Tpht operator=(const Tpht<Fixed, Flattened>& other) = delete;
 
-  Tpht(Tpht<Fixed, Flattened>&& other): inner(other.inner) { 
+  Tpht(Tpht<Fixed, Flattened>&& other) : inner(other.inner) {
     other.inner = nullptr;
   }
 
