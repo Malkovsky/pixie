@@ -357,6 +357,13 @@ if (PIXIE_TESTS)
             gtest_main
             ${PIXIE_DIAGNOSTICS_LIBS})
 
+    add_executable(lzend_tests src/tests/lzend_tests.cpp)
+    target_link_libraries(lzend_tests PRIVATE pixie::pixie gtest_main)
+
+    add_executable(lzend_example examples/lzend.cpp)
+    target_link_libraries(lzend_example PRIVATE pixie::pixie)
+    pixie_enable_project_warnings(lzend_example)
+
     add_executable(file_archive_tests
             src/tests/file_archive_tests.cpp)
     target_include_directories(file_archive_tests
@@ -470,6 +477,7 @@ if (PIXIE_TESTS)
             tree_tests
             decision_tree_tests
             wavelet_tree_tests
+            lzend_tests
             file_archive_tests
             storage_tests
             serialization_tests
@@ -586,6 +594,10 @@ if (PIXIE_BENCHMARKS)
         endif ()
     endif ()
 
+    add_executable(lzend_benchmarks
+            src/benchmarks/lzend_benchmarks.cpp)
+    target_link_libraries(lzend_benchmarks PRIVATE pixie::pixie benchmark)
+
     add_executable(integer_vector_benchmarks
             src/benchmarks/integer_vector_benchmarks.cpp)
     target_include_directories(integer_vector_benchmarks
@@ -675,6 +687,7 @@ if (PIXIE_BENCHMARKS)
             wavelet_tree_benchmarks
             file_archive_benchmarks
             integer_vector_benchmarks
+            lzend_benchmarks
             serialization_benchmarks
             tree_dfs_benchmarks
             tree_path_benchmarks
