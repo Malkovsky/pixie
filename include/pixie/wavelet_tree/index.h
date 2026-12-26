@@ -2,6 +2,7 @@
 
 #include <pixie/detail/byte_histogram.h>
 #include <pixie/detail/serialization_frame.h>
+#include <pixie/memory_usage.h>
 #include <pixie/packed_bit_builder.h>
 #include <pixie/rank_select/support.h>
 #include <pixie/wavelet_tree.h>
@@ -902,6 +903,40 @@ class WaveletTreeIndex
       }
     }
     return pos;
+  }
+
+  /** @brief Read one valid symbol position by descending node bitvectors. */
+  Symbol access_impl(std::size_t position) const {
+    if (root_ == npos) {
+      return static_cast<Symbol>(inverse_permutation_.front());
+    }
+    auto current = root_;
+    for (;;) {
+      const auto& node = nodes_[current];
+      const bool right = node.data[position] != 0;
+      const auto child = right ? node.right_child : node.left_child;
+      if (child == npos) {
+        return static_cast<Symbol>(
+            inverse_permutation_[node.middle - (right ? 0 : 1)]);
+      }
+      position = right ? node.data.rank(position) : node.data.rank0(position);
+      current = child;
+    }
+  }
+
+  /** @brief Account for inline storage and owned topology and query buffers. */
+  std::size_t memory_usage_bytes_impl() const {
+    std::size_t bytes = sizeof(*this) + vector_capacity_bytes(nodes_) +
+                        vector_capacity_bytes(leaves_) +
+                        vector_capacity_bytes(permutation_) +
+                        vector_capacity_bytes(inverse_permutation_);
+    if constexpr (std::same_as<Storage, AlignedStorage>) {
+      for (const auto& node : nodes_) {
+        bytes += node.bit_vector_data.allocated_bytes() +
+                 nested_owned_memory_bytes(node.data);
+      }
+    }
+    return bytes;
   }
 
   /**
