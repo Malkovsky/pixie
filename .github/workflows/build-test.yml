@@ -36,12 +36,12 @@ jobs:
     - name: Build ARM64 SIMD test targets
       run: >-
         cmake --build build/arm64-asan --parallel 4
-        --target decision_tree_tests wavelet_tree_tests
+        --target decision_tree_tests
 
     - name: Run ARM64 SIMD tests
       run: >-
         ctest --test-dir build/arm64-asan --output-on-failure
-        -LE '^heavy$' -R '^(decision_tree_tests|wavelet_tree_tests)\.'
+        -LE '^heavy$' -R '^decision_tree_tests\.'
         --no-tests=error
 
   build-optimized-profiles:

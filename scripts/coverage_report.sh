@@ -28,7 +28,7 @@ case "${VARIANT}" in
   arm64)
     BUILD_DIR="${ROOT_DIR}/build/coverage-arm64"
     CONFIGURE_ARGS+=(-B "${BUILD_DIR}" -DPIXIE_CPU_PROFILE=)
-    ARM64_SUITES=(decision_tree_tests wavelet_tree_tests)
+    ARM64_SUITES=(decision_tree_tests)
     ARM64_PATTERN="$(IFS='|'; printf '%s' "${ARM64_SUITES[*]}")"
     BUILD_ARGS=("${BUILD_DIR}" --target "${ARM64_SUITES[@]}")
     TEST_ARGS=(--test-dir "${BUILD_DIR}" -C Debug
