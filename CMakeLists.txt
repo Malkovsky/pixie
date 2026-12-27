@@ -53,6 +53,7 @@ if (PIXIE_THIRD_PARTY_BACKENDS)
                 "PIXIE_THIRD_PARTY_BACKENDS requires CMake 3.25 for pasta::bit_vector")
     endif ()
     add_compile_definitions(SDSL_SUPPORT)
+    add_compile_definitions(PIXIE_TPHT_SUPPORT)
 endif ()
 
 if (PIXIE_DIAGNOSTICS)
@@ -136,6 +137,15 @@ if (PIXIE_THIRD_PARTY_BACKENDS)
             SOURCE_SUBDIR pixie-source-only
     )
     FetchContent_MakeAvailable(succinct_bitvec)
+
+    FetchContent_Declare(
+            tpht
+            GIT_REPOSITORY https://github.com/Xilinion/TPHT.git
+            GIT_TAG 3c39de26faba11bc1a037a1dfd24e3c633ac8987
+            PATCH_COMMAND git restore CMakeLists.txt
+            COMMAND git apply ${CMAKE_CURRENT_LIST_DIR}/third_party/tpht/tpht.patch
+    )
+    FetchContent_MakeAvailable(tpht)
 
     include(CheckCXXSourceCompiles)
     # Recheck when the compiler flags change.
@@ -260,11 +270,15 @@ endif ()
 if (PIXIE_THIRD_PARTY_BACKENDS)
     target_compile_definitions(pixie INTERFACE SDSL_SUPPORT)
     target_compile_definitions(pixie INTERFACE PIXIE_IMMER_SUPPORT)
+    target_compile_definitions(pixie INTERFACE PIXIE_TPHT_SUPPORT)
     target_link_libraries(pixie INTERFACE immer)
+    target_link_libraries(pixie INTERFACE tpht)
     target_include_directories(pixie SYSTEM INTERFACE
             $<BUILD_INTERFACE:${immer_SOURCE_DIR}>)
     target_include_directories(pixie INTERFACE
             $<BUILD_INTERFACE:${sdsl_lite_SOURCE_DIR}/include>)
+    target_include_directories(pixie SYSTEM INTERFACE
+            $<BUILD_INTERFACE:${tpht_SOURCE_DIR}>)
     target_link_libraries(pixie INTERFACE pasta_bit_vector)
 endif ()
 
@@ -458,6 +472,13 @@ if (PIXIE_TESTS)
     target_link_libraries(sorted_sequence_tests PRIVATE pixie::pixie gtest_main)
     target_compile_definitions(sorted_sequence_tests PRIVATE PIXIE_SEQUENCE_TREE_TESTING)
 
+    add_executable(map_tests src/tests/map_tests.cpp)
+    target_include_directories(map_tests PUBLIC include)
+    target_link_libraries(map_tests gtest gtest_main ${PIXIE_DIAGNOSTICS_LIBS})
+    if (PIXIE_THIRD_PARTY_BACKENDS)
+        target_link_libraries(map_tests tpht)
+    endif ()
+
     set(PIXIE_TEST_TARGETS
             permutation_tests
             permutable_sequence_tests
@@ -477,7 +498,8 @@ if (PIXIE_TESTS)
             excess_positions_tests
             select512_experimental_tests
             excess_record_lows_tests
-            rmq_tests)
+            rmq_tests
+            map_tests)
     if (TARGET three_star_benchmark_tests)
         list(APPEND PIXIE_TEST_TARGETS three_star_benchmark_tests)
     endif ()
@@ -663,6 +685,9 @@ if (PIXIE_BENCHMARKS)
     target_link_libraries(sorted_sequence_benchmarks
             PRIVATE pixie::pixie benchmark benchmark_main)
 
+    add_executable(map_benchmarks src/benchmarks/map_benchmarks.cpp)
+    target_link_libraries(map_benchmarks PRIVATE pixie::pixie benchmark benchmark_main)
+
     set(PIXIE_BENCHMARK_TARGETS
             permutation_benchmarks
             permutable_sequence_benchmarks
@@ -681,7 +706,8 @@ if (PIXIE_BENCHMARKS)
             tree_experimental_benchmarks
             alignment_comparison_benchmarks
             excess_positions_benchmarks
-            select512_benchmarks)
+            select512_benchmarks
+            map_benchmarks)
     if (PIXIE_THIRD_PARTY_BACKENDS)
         list(APPEND PIXIE_BENCHMARK_TARGETS
                 rmm_sdsl_benchmarks)
