@@ -22,6 +22,28 @@ jobs:
     - name: Run tests
       run: ctest --preset asan
 
+  build-and-test-arm64:
+    runs-on: ubuntu-24.04-arm
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Configure ARM64 ASan build
+      run: >-
+        cmake -S . -B build/arm64-asan -DCMAKE_BUILD_TYPE=Debug
+        -DENABLE_ADDRESS_SANITIZER=ON -DPIXIE_TESTS=ON
+
+    - name: Build ARM64 SIMD test targets
+      run: >-
+        cmake --build build/arm64-asan --parallel 4
+        --target decision_tree_tests
+
+    - name: Run ARM64 SIMD tests
+      run: >-
+        ctest --test-dir build/arm64-asan --output-on-failure
+        -LE '^heavy$' -R '^decision_tree_tests\.'
+        --no-tests=error
+
   build-optimized-profiles:
     runs-on: ubuntu-latest
     strategy:

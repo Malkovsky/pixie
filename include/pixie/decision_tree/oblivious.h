@@ -5,6 +5,7 @@
 #include <bit>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 #include <span>
 #include <stdexcept>
@@ -14,6 +15,8 @@
 
 #if defined(__SSE2__)
 #include <immintrin.h>
+#elif defined(__aarch64__) && defined(__ARM_NEON)
+#include <arm_neon.h>
 #endif
 
 #include "pixie/decision_tree.h"
@@ -109,7 +112,7 @@ class ObliviousForest final : public DecisionForestBase<ObliviousForest<T>, T> {
                                          [](double w) { return w == 1; })) {
       return;
     }
-#if defined(__SSE2__)
+#if defined(__SSE2__) || (defined(__aarch64__) && defined(__ARM_NEON))
     if constexpr (std::is_same_v<T, float>) {
       if (width_ && width_ <= 32 &&
           std::all_of(trees_.begin(), trees_.end(),
@@ -134,10 +137,12 @@ class ObliviousForest final : public DecisionForestBase<ObliviousForest<T>, T> {
       }
     }
 #endif
-#if (defined(__AVX512F__) && defined(__AVX512BW__)) || defined(__AVX2__)
+#if (defined(__AVX512F__) && defined(__AVX512BW__)) || defined(__AVX2__) || \
+    (defined(__aarch64__) && defined(__ARM_NEON))
     // Encoding must amortize against the existing direct float kernel.
     // AVX2 favors direct comparisons even on the larger float models.
-#if defined(__AVX512F__) && defined(__AVX512BW__)
+#if (defined(__AVX512F__) && defined(__AVX512BW__)) || \
+    (defined(__aarch64__) && defined(__ARM_NEON))
     constexpr bool byte_preferred = true;
 #else
     constexpr bool byte_preferred = false;
@@ -181,6 +186,9 @@ class ObliviousForest final : public DecisionForestBase<ObliviousForest<T>, T> {
 #if defined(__AVX512F__)
   static constexpr unsigned kPack = 2;
   using Feature = std::uint8_t;
+#elif defined(__aarch64__) && defined(__ARM_NEON)
+  static constexpr unsigned kPack = 1;
+  using Feature = std::uint8_t;
 #else
   static constexpr unsigned kPack = 1;
   using Feature = int;
@@ -192,7 +200,8 @@ class ObliviousForest final : public DecisionForestBase<ObliviousForest<T>, T> {
   std::vector<Block> blocks_;
   struct Column : detail::cohort::Column<T> {
     bool nan_right;
-#if defined(__AVX512F__) && defined(__AVX512BW__)
+#if (defined(__AVX512F__) && defined(__AVX512BW__)) || \
+    (defined(__aarch64__) && defined(__ARM_NEON))
     detail::HybridSearch<T> search;
 #endif
   };
@@ -247,7 +256,8 @@ class ObliviousForest final : public DecisionForestBase<ObliviousForest<T>, T> {
             cuts.begin();
       }
     }
-#if defined(__AVX512F__) && defined(__AVX512BW__)
+#if (defined(__AVX512F__) && defined(__AVX512BW__)) || \
+    (defined(__aarch64__) && defined(__ARM_NEON))
     for (auto& column : columns_) {
       column.search.prepare(column);
       std::vector<typename Column::Cut>().swap(column.cuts);
@@ -282,6 +292,65 @@ class ObliviousForest final : public DecisionForestBase<ObliviousForest<T>, T> {
     }
     for (unsigned g = 0; g < 8; ++g) {
       _mm512_storeu_pd(out + 8 * g, sum[g]);
+    }
+  }
+#elif defined(__aarch64__) && defined(__ARM_NEON)
+  template <unsigned Depth>
+  void reduce_bins(const std::uint8_t (*bins)[64],
+                   double* out,
+                   std::size_t limit,
+                   unsigned count = 64) const {
+    auto acc8 = [](const double* y, std::uint64_t w, float64x2_t* dst) {
+      dst[0] = vaddq_f64(dst[0], float64x2_t{y[w & 0xff], y[(w >> 8) & 0xff]});
+      dst[1] = vaddq_f64(dst[1],
+                         float64x2_t{y[(w >> 16) & 0xff], y[(w >> 24) & 0xff]});
+      dst[2] = vaddq_f64(dst[2],
+                         float64x2_t{y[(w >> 32) & 0xff], y[(w >> 40) & 0xff]});
+      dst[3] = vaddq_f64(dst[3],
+                         float64x2_t{y[(w >> 48) & 0xff], y[(w >> 56) & 0xff]});
+    };
+    unsigned start = 0;
+    for (; start + 32 <= count; start += 32) {
+      float64x2_t sum[16]{};
+      for (std::size_t t = 0; t < limit; ++t) {
+        const auto& b = codes_[t];
+        uint8x16_t id0 = vdupq_n_u8(0), id1 = vdupq_n_u8(0);
+        for (unsigned i = 0; i < Depth; ++i) {
+          const uint8x16_t c0 = vld1q_u8(bins[b.feature[i]] + start);
+          const uint8x16_t c1 = vld1q_u8(bins[b.feature[i]] + start + 16);
+          const uint8x16_t cut = vdupq_n_u8(b.cut[i]);
+          const uint8x16_t bit = vdupq_n_u8(static_cast<std::uint8_t>(1u << i));
+          id0 = vorrq_u8(id0, vandq_u8(vcgtq_u8(c0, cut), bit));
+          id1 = vorrq_u8(id1, vandq_u8(vcgtq_u8(c1, cut), bit));
+        }
+        const double* y = values_.data() + trees_[t].base;
+        acc8(y, vgetq_lane_u64(vreinterpretq_u64_u8(id0), 0), sum);
+        acc8(y, vgetq_lane_u64(vreinterpretq_u64_u8(id0), 1), sum + 4);
+        acc8(y, vgetq_lane_u64(vreinterpretq_u64_u8(id1), 0), sum + 8);
+        acc8(y, vgetq_lane_u64(vreinterpretq_u64_u8(id1), 1), sum + 12);
+      }
+      for (unsigned g = 0; g < 16; ++g) {
+        vst1q_f64(out + start + 2 * g, sum[g]);
+      }
+    }
+    if (start < count) {
+      float64x2_t sum[8]{};
+      for (std::size_t t = 0; t < limit; ++t) {
+        const auto& b = codes_[t];
+        uint8x16_t id0 = vdupq_n_u8(0);
+        for (unsigned i = 0; i < Depth; ++i) {
+          const uint8x16_t c0 = vld1q_u8(bins[b.feature[i]] + start);
+          const uint8x16_t cut = vdupq_n_u8(b.cut[i]);
+          const uint8x16_t bit = vdupq_n_u8(static_cast<std::uint8_t>(1u << i));
+          id0 = vorrq_u8(id0, vandq_u8(vcgtq_u8(c0, cut), bit));
+        }
+        const double* y = values_.data() + trees_[t].base;
+        acc8(y, vgetq_lane_u64(vreinterpretq_u64_u8(id0), 0), sum);
+        acc8(y, vgetq_lane_u64(vreinterpretq_u64_u8(id0), 1), sum + 4);
+      }
+      for (unsigned g = 0; g < 8; ++g) {
+        vst1q_f64(out + start + 2 * g, sum[g]);
+      }
     }
   }
 #elif defined(__AVX2__)
@@ -348,38 +417,46 @@ class ObliviousForest final : public DecisionForestBase<ObliviousForest<T>, T> {
     }
   }
 #endif
-#if (defined(__AVX512F__) && defined(__AVX512BW__)) || defined(__AVX2__)
+#if (defined(__AVX512F__) && defined(__AVX512BW__)) || defined(__AVX2__) || \
+    (defined(__aarch64__) && defined(__ARM_NEON))
   template <unsigned Depth>
   void quantized(const T* x,
                  std::size_t width,
                  double* out,
-                 std::size_t limit) const {
+                 std::size_t limit,
+                 unsigned count = 64) const {
     alignas(64) std::uint8_t bins[256][64];
     for (unsigned f = 0; f < columns_.size(); ++f) {
       const auto& column = columns_[f];
       const auto* source = x + column.source;
-#if defined(__AVX512F__) && defined(__AVX512BW__)
-      column.search.encode(source, width, bins[f]);
+#if (defined(__AVX512F__) && defined(__AVX512BW__)) || \
+    (defined(__aarch64__) && defined(__ARM_NEON))
+      column.search.encode_n(source, width, bins[f], count);
 #else
+      (void)count;
       encode_avx2(column, source, width, bins[f]);
 #endif
       if (!columns_[f].nan_right) {
-        for (auto& v : bins[f]) {
-          if (v == 255) {
-            v = 0;
+        for (unsigned i = 0; i < count; ++i) {
+          if (bins[f][i] == 255) {
+            bins[f][i] = 0;
           }
         }
       }
-#if !defined(__AVX512F__) || !defined(__AVX512BW__)
+#if defined(__AVX2__) && (!defined(__AVX512F__) || !defined(__AVX512BW__))
       // Flip the sign bit on both operands for signed AVX2 byte compares.
       for (auto& v : bins[f]) {
         v ^= 128;
       }
 #endif
     }
+#if defined(__aarch64__) && defined(__ARM_NEON)
+    reduce_bins<Depth>(bins, out, limit, count);
+#else
     reduce_bins<Depth>(bins, out, limit);
+#endif
     if (bias_[0] != 0 || scale_ != 1) {
-      for (unsigned i = 0; i < 64; ++i) {
+      for (unsigned i = 0; i < count; ++i) {
         out[i] = bias_[0] + scale_ * out[i];
       }
     }
@@ -413,7 +490,8 @@ class ObliviousForest final : public DecisionForestBase<ObliviousForest<T>, T> {
                  codes_.capacity() * sizeof(ByteTree);
     for (const auto& col : columns_) {
       bytes += col.cuts.capacity() * sizeof(typename Column::Cut);
-#if defined(__AVX512F__) && defined(__AVX512BW__)
+#if (defined(__AVX512F__) && defined(__AVX512BW__)) || \
+    (defined(__aarch64__) && defined(__ARM_NEON))
       bytes += col.search.size_bytes();
 #endif
     }
@@ -425,7 +503,107 @@ class ObliviousForest final : public DecisionForestBase<ObliviousForest<T>, T> {
                sizeof(double);
   }
 
-#if defined(__SSE2__)
+#if defined(__aarch64__) && defined(__ARM_NEON)
+  double single(const float* row, std::size_t limit) const {
+    alignas(64) float buf[32]{};
+    std::memcpy(buf, row, width_ * sizeof(float));
+    const auto* bytes = reinterpret_cast<const std::uint8_t*>(buf);
+    const uint8x16x4_t bank0 = vld1q_u8_x4(bytes);
+    uint8x16x4_t bank1;
+    if (width_ > 16) {
+      bank1 = vld1q_u8_x4(bytes + 64);
+    }
+    const uint32x4_t base_bytes = vdupq_n_u32(0x03020100u);
+    const uint8x16_t c64 = vdupq_n_u8(64);
+    static constexpr std::uint8_t kBits[8] = {1, 2, 4, 8, 16, 32, 64, 128};
+    const uint8x8_t weights = vld1_u8(kBits);
+
+    auto eval_tree = [&](const Block& b) -> unsigned {
+      const uint16x8_t f16 = vmovl_u8(vld1_u8(b.feature.data()));
+      const uint32x4_t flo = vmovl_u16(vget_low_u16(f16));
+      const uint32x4_t fhi = vmovl_u16(vget_high_u16(f16));
+      const uint8x16_t blo =
+          vreinterpretq_u8_u32(vmlaq_n_u32(base_bytes, flo, 0x04040404u));
+      const uint8x16_t bhi =
+          vreinterpretq_u8_u32(vmlaq_n_u32(base_bytes, fhi, 0x04040404u));
+      uint8x16_t dlo = vqtbl4q_u8(bank0, blo);
+      uint8x16_t dhi = vqtbl4q_u8(bank0, bhi);
+      if (width_ > 16) {
+        dlo = vqtbx4q_u8(dlo, bank1, veorq_u8(blo, c64));
+        dhi = vqtbx4q_u8(dhi, bank1, veorq_u8(bhi, c64));
+      }
+      const uint32x4_t mlo =
+          vcgtq_f32(vreinterpretq_f32_u8(dlo), vld1q_f32(b.cut.data()));
+      const uint32x4_t mhi =
+          vcgtq_f32(vreinterpretq_f32_u8(dhi), vld1q_f32(b.cut.data() + 4));
+      const uint16x8_t m16 = vcombine_u16(vmovn_u32(mlo), vmovn_u32(mhi));
+      return vaddv_u8(vand_u8(vmovn_u16(m16), weights));
+    };
+
+    double sum = 0;
+    std::size_t t = 0;
+    for (; t + 1 < limit; t += 2) {
+      const unsigned id0 = eval_tree(blocks_[t]);
+      const unsigned id1 = eval_tree(blocks_[t + 1]);
+      sum += values_[trees_[t].base + id0];
+      sum += values_[trees_[t + 1].base + id1];
+    }
+    if (t < limit) {
+      sum += values_[trees_[t].base + eval_tree(blocks_[t])];
+    }
+    return bias_[0] + scale_ * sum;
+  }
+
+  template <unsigned Depth>
+  void batch(const float* input,
+             std::size_t width,
+             double* out,
+             std::size_t limit) const {
+    alignas(64) float columns[32][16];
+    for (std::size_t c = 0; c < width_; ++c) {
+      for (unsigned r = 0; r < 16; ++r) {
+        columns[c][r] = input[r * width + c];
+      }
+    }
+    float64x2_t sum[8]{};
+    for (std::size_t t = 0; t < limit; ++t) {
+      const auto& block = blocks_[t];
+      uint32x4_t id0 = vdupq_n_u32(0), id1 = vdupq_n_u32(0);
+      uint32x4_t id2 = vdupq_n_u32(0), id3 = vdupq_n_u32(0);
+      for (unsigned i = 0; i < Depth; ++i) {
+        const float* col = columns[block.feature[i]];
+        const float32x4_t cut = vdupq_n_f32(block.cut[i]);
+        const uint32x4_t bit = vdupq_n_u32(1u << i);
+        id0 = vorrq_u32(id0, vandq_u32(vcgtq_f32(vld1q_f32(col), cut), bit));
+        id1 =
+            vorrq_u32(id1, vandq_u32(vcgtq_f32(vld1q_f32(col + 4), cut), bit));
+        id2 =
+            vorrq_u32(id2, vandq_u32(vcgtq_f32(vld1q_f32(col + 8), cut), bit));
+        id3 =
+            vorrq_u32(id3, vandq_u32(vcgtq_f32(vld1q_f32(col + 12), cut), bit));
+      }
+      const double* y = values_.data() + trees_[t].base;
+      auto acc4 = [&](uint32x4_t id, float64x2_t* dst) {
+        dst[0] = vaddq_f64(dst[0], float64x2_t{y[vgetq_lane_u32(id, 0)],
+                                               y[vgetq_lane_u32(id, 1)]});
+        dst[1] = vaddq_f64(dst[1], float64x2_t{y[vgetq_lane_u32(id, 2)],
+                                               y[vgetq_lane_u32(id, 3)]});
+      };
+      acc4(id0, sum);
+      acc4(id1, sum + 2);
+      acc4(id2, sum + 4);
+      acc4(id3, sum + 6);
+    }
+    for (unsigned g = 0; g < 8; ++g) {
+      vst1q_f64(out + 2 * g, sum[g]);
+    }
+    if (bias_[0] != 0 || scale_ != 1) {
+      for (unsigned r = 0; r < 16; ++r) {
+        out[r] = bias_[0] + scale_ * out[r];
+      }
+    }
+  }
+#elif defined(__SSE2__)
   double single(const float* row, std::size_t limit) const {
     double sum = 0;
 #if defined(__AVX512F__)
@@ -696,23 +874,31 @@ class ObliviousForest final : public DecisionForestBase<ObliviousForest<T>, T> {
                     std::span<double> out,
                     Accumulation mode,
                     std::size_t limit) const {
-#if (defined(__AVX512F__) && defined(__AVX512BW__)) || defined(__AVX2__)
+#if (defined(__AVX512F__) && defined(__AVX512BW__)) || defined(__AVX2__) || \
+    (defined(__aarch64__) && defined(__ARM_NEON))
     if (mode == Accumulation::Fast && !codes_.empty()) {
-      while (rows >= 64) {
+#if defined(__aarch64__) && defined(__ARM_NEON)
+      const std::size_t min_rows = blocks_.empty() ? 16 : 64;
+#else
+      constexpr std::size_t min_rows = 64;
+#endif
+      while (rows >= min_rows) {
+        const unsigned chunk = static_cast<unsigned>(
+            std::min<std::size_t>(64, rows & ~std::size_t{15}));
         if (max_depth_ <= 5) {
-          quantized<5>(input.data(), width, out.data(), limit);
+          quantized<5>(input.data(), width, out.data(), limit, chunk);
         } else if (max_depth_ == 6) {
-          quantized<6>(input.data(), width, out.data(), limit);
+          quantized<6>(input.data(), width, out.data(), limit, chunk);
         } else {
-          quantized<8>(input.data(), width, out.data(), limit);
+          quantized<8>(input.data(), width, out.data(), limit, chunk);
         }
-        rows -= 64;
-        input = input.subspan(64 * width);
-        out = out.subspan(64);
+        rows -= chunk;
+        input = input.subspan(chunk * width);
+        out = out.subspan(chunk);
       }
     }
 #endif
-#if defined(__SSE2__)
+#if defined(__SSE2__) || (defined(__aarch64__) && defined(__ARM_NEON))
     if constexpr (std::is_same_v<T, float>) {
       if (!blocks_.empty() && mode == Accumulation::Fast) {
         std::size_t r = 0;

@@ -17,10 +17,13 @@
 
 #if defined(__AVX512BW__) || defined(__AVX2__)
 #include <immintrin.h>
+#elif defined(__aarch64__) && defined(__ARM_NEON)
+#include <arm_neon.h>
 #endif
 
 #include "pixie/decision_tree/detail/cohort.h"
-#if defined(__AVX512F__) && defined(__AVX512BW__)
+#if (defined(__AVX512F__) && defined(__AVX512BW__)) || \
+    (defined(__aarch64__) && defined(__ARM_NEON))
 #include "pixie/decision_tree/detail/hybrid_search.h"
 #endif
 #include "pixie/decision_tree/detail/validate.h"
@@ -51,7 +54,8 @@ class BottomUpForest {
     unsigned extent = 0;
     unsigned plane = 0;
     bool nan_bin = false;
-#if defined(__AVX512F__) && defined(__AVX512BW__)
+#if (defined(__AVX512F__) && defined(__AVX512BW__)) || \
+    (defined(__aarch64__) && defined(__ARM_NEON))
     HybridSearch<T> search;
 #endif
 
@@ -185,9 +189,10 @@ class BottomUpForest {
         }
         wide_ |= col.extent > 32;
       }
-#if defined(__AVX512F__) && defined(__AVX512BW__)
+#if (defined(__AVX512F__) && defined(__AVX512BW__)) || \
+    (defined(__aarch64__) && defined(__ARM_NEON))
       for (auto& col : columns_) {
-#if !defined(__AVX512VBMI__)
+#if !defined(__AVX512VBMI__) && !(defined(__aarch64__) && defined(__ARM_NEON))
         // Wide bitmaps use the AVX2 path without byte permutations.
         if (wide_) {
           break;
@@ -302,7 +307,8 @@ class BottomUpForest {
     for (const auto& col : columns_) {
       bytes += col.cuts.capacity() * sizeof(Cut);
       bytes += col.ids.capacity() * sizeof(std::uint32_t);
-#if defined(__AVX512F__) && defined(__AVX512BW__)
+#if (defined(__AVX512F__) && defined(__AVX512BW__)) || \
+    (defined(__aarch64__) && defined(__ARM_NEON))
       bytes += col.search.size_bytes();
 #endif
     }
@@ -314,8 +320,9 @@ class BottomUpForest {
   /// overlap and are not retained. Throws invalid_argument for missing
   /// features, incorrect input size or out.size() != count. No allocation.
   /// For 256 rows, flat input and slot arrays use about 176 KiB of stack
-  /// on wide AVX2 and 80 KiB on narrow AVX2 or AVX-512. Hierarchical digit
-  /// planes use 10 KiB (scalar), 20 KiB (AVX2) or 40 KiB (AVX-512BW).
+  /// on wide AVX2 and 80 KiB on narrow AVX2 or AVX-512 (20 KiB per 64 rows on
+  /// AArch64 NEON). Hierarchical digit planes use 10 KiB (scalar or NEON),
+  /// 20 KiB (AVX2) or 40 KiB (AVX-512BW).
   void evaluate(std::span<const T> rows,
                 std::size_t count,
                 std::size_t width,
@@ -419,6 +426,9 @@ class BottomUpForest {
     add<0, Masked>(exits.ids, table, dst, active);
 #elif defined(__AVX2__)
     add256<Masked>(exits.ids, values, dst, active);
+#elif defined(__aarch64__) && defined(__ARM_NEON)
+    add_neon<Masked>(exits.ids, values, dst,
+                     static_cast<std::uint16_t>(active));
 #else
     Byte ids[detail::cohort::lanes];
     std::memcpy(ids, &exits.ids, sizeof(ids));
@@ -467,6 +477,18 @@ class BottomUpForest {
       return;
     }
     if (hierarchical_) {
+      if (count < 4) {
+        Plane bins[kPlanes];
+        for (std::size_t i = 0; i < count; ++i) {
+          encode_planes(rows.data() + i * width, 1, width, bins);
+          auto op = program.ops;
+          for (const auto& tree : program.trees) {
+            out[i] += tree.values[select_scalar(op, tree.count, bins)];
+            op += tree.count;
+          }
+        }
+        return;
+      }
       hierarchical_blocks(rows, width, out,
                           [&](auto select, double* dst, std::uint64_t live) {
                             auto op = program.ops;
@@ -495,6 +517,9 @@ class BottomUpForest {
 #elif defined(__AVX2__)
     pos = wide_ ? avx2_rows<true>(rows, width, out, program)
                 : avx2_rows<false>(rows, width, out, program);
+#elif defined(__aarch64__) && defined(__ARM_NEON)
+    pos = wide_ ? neon_rows<true>(rows, width, out, program)
+                : neon_rows<false>(rows, width, out, program);
 #endif
     // Scalar traversal starts at the last instruction (the root).
     for (; pos < count; ++pos) {
@@ -908,6 +933,177 @@ class BottomUpForest {
         std::copy_n(tail, lanes, out.data() + pos);
         return out.size();
       }
+    }
+    return pos;
+  }
+#endif
+
+#if defined(__aarch64__) && defined(__ARM_NEON)
+  static constexpr unsigned kMinRowsNeon = 8;
+
+  struct InputNeon {
+    uint8x16_t byte, bit;
+  };
+
+  template <unsigned groups>
+  static void encode_neon_groups(const Column& col,
+                                 const T* x,
+                                 std::size_t width,
+                                 unsigned total_lanes,
+                                 InputNeon (&out)[groups]) {
+    if (total_lanes == 16 * groups && !col.search.empty()) {
+      alignas(64) Byte ranks[64];
+      col.search.encode_n(x, width, ranks, 16 * groups);
+      static constexpr Byte kPowers[16] = {1, 2, 4, 8, 16, 32, 64, 128,
+                                           1, 2, 4, 8, 16, 32, 64, 128};
+      const uint8x16_t powers = vld1q_u8(kPowers);
+      const uint8x16_t cap = vdupq_n_u8(static_cast<Byte>(col.extent - 1));
+      const uint8x16_t seven = vdupq_n_u8(7);
+      for (unsigned g = 0; g < groups; ++g) {
+        const uint8x16_t r = vminq_u8(vld1q_u8(ranks + 16 * g), cap);
+        out[g].byte = vshrq_n_u8(r, 3);
+        out[g].bit = vqtbl1q_u8(powers, vandq_u8(r, seven));
+      }
+      return;
+    }
+    alignas(16) Byte byte[16 * groups]{}, bit[16 * groups]{};
+    for (unsigned i = 0; i < total_lanes; ++i) {
+      const auto rank = col.rank(x[i * width]);
+      if (rank < 512) {
+        byte[i] = static_cast<Byte>(rank >> 3);
+        bit[i] = static_cast<Byte>(1u << (rank & 7));
+      }
+    }
+    for (unsigned g = 0; g < groups; ++g) {
+      out[g].byte = vld1q_u8(byte + 16 * g);
+      out[g].bit = vld1q_u8(bit + 16 * g);
+    }
+  }
+
+  template <bool Masked = false>
+  static void add_neon(uint8x16_t ids,
+                       const double* values,
+                       double* out,
+                       std::uint16_t active = 0xffff) {
+    const std::uint64_t lo = vgetq_lane_u64(vreinterpretq_u64_u8(ids), 0);
+    const std::uint64_t hi = vgetq_lane_u64(vreinterpretq_u64_u8(ids), 1);
+    if constexpr (!Masked) {
+      auto step = [&](std::uint64_t w, double* dst) {
+        const float64x2_t v0 = {values[w & 0xff], values[(w >> 8) & 0xff]};
+        const float64x2_t v1 = {values[(w >> 16) & 0xff],
+                                values[(w >> 24) & 0xff]};
+        const float64x2_t v2 = {values[(w >> 32) & 0xff],
+                                values[(w >> 40) & 0xff]};
+        const float64x2_t v3 = {values[(w >> 48) & 0xff],
+                                values[(w >> 56) & 0xff]};
+        vst1q_f64(dst, vaddq_f64(vld1q_f64(dst), v0));
+        vst1q_f64(dst + 2, vaddq_f64(vld1q_f64(dst + 2), v1));
+        vst1q_f64(dst + 4, vaddq_f64(vld1q_f64(dst + 4), v2));
+        vst1q_f64(dst + 6, vaddq_f64(vld1q_f64(dst + 6), v3));
+      };
+      step(lo, out);
+      step(hi, out + 8);
+    } else {
+      while (active) {
+        const unsigned lane = std::countr_zero(active);
+        const unsigned id = lane < 8 ? ((lo >> (8 * lane)) & 0xff)
+                                     : ((hi >> (8 * (lane - 8))) & 0xff);
+        out[lane] += values[id];
+        active &= active - 1;
+      }
+    }
+  }
+
+  template <bool Wide, unsigned groups>
+  void select_neon(const Op* op,
+                   unsigned count,
+                   const InputNeon (*input)[groups],
+                   uint8x16_t (*slots)[groups]) const {
+    for (unsigned i = 0; i < count; ++i, ++op) {
+      const auto* bits = pool_.data() + op->offset();
+      uint8x16x4_t wide_bmp;
+      uint8x16_t narrow_bmp;
+      if constexpr (Wide) {
+        wide_bmp = vld1q_u8_x4(bits);
+      } else {
+        std::uint32_t word;
+        std::memcpy(&word, bits, sizeof(word));
+        narrow_bmp = vreinterpretq_u8_u32(vdupq_n_u32(word));
+      }
+      const auto& col_in = input[op->index()];
+      for (unsigned g = 0; g < groups; ++g) {
+        const auto& x = col_in[g];
+        const uint8x16_t selected = Wide ? vqtbl4q_u8(wide_bmp, x.byte)
+                                         : vqtbl1q_u8(narrow_bmp, x.byte);
+        const uint8x16_t mask = vtstq_u8(selected, x.bit);
+        slots[kLeaves + i][g] =
+            vbslq_u8(mask, slots[op->left][g], slots[op->right][g]);
+      }
+    }
+  }
+
+  template <bool Wide, unsigned groups>
+  std::size_t neon_blocks(std::span<const T> rows,
+                          std::size_t width,
+                          std::span<double> out,
+                          Program program) const {
+    constexpr unsigned block = groups * 16;
+    InputNeon input[kColumns][groups];
+    uint8x16_t slots[2 * kLeaves - 1][groups];
+    for (unsigned i = 0; i < kLeaves; ++i) {
+      for (auto& slot : slots[i]) {
+        slot = vdupq_n_u8(static_cast<Byte>(i));
+      }
+    }
+    std::size_t pos = 0;
+    for (; out.size() - pos >= (groups == 1 ? kMinRowsNeon : block);
+         pos += block) {
+      const unsigned lanes =
+          groups == 1 ? std::min<std::size_t>(16, out.size() - pos) : block;
+      double tail[16];
+      auto* destination = out.data() + pos;
+      if (groups == 1 && lanes < 16) {
+        std::fill_n(tail, 16, 0.0);
+        destination = tail;
+      }
+      for (std::size_t j = 0; j < columns_.size(); ++j) {
+        const auto& col = columns_[j];
+        encode_neon_groups<groups>(col, rows.data() + pos * width + col.source,
+                                   width, lanes, input[j]);
+      }
+      auto op = program.ops;
+      for (const auto& tree : program.trees) {
+        select_neon<Wide, groups>(op, tree.count, input, slots);
+        op += tree.count;
+        const unsigned root = tree.count ? kLeaves + tree.count - 1 : 0;
+        for (unsigned g = 0; g < groups; ++g) {
+          add_neon(slots[root][g], tree.values, destination + 16 * g);
+        }
+      }
+      if (groups == 1 && lanes < 16) {
+        std::copy_n(tail, lanes, out.data() + pos);
+        return out.size();
+      }
+    }
+    return pos;
+  }
+
+  template <bool Wide>
+  std::size_t neon_rows(std::span<const T> rows,
+                        std::size_t width,
+                        std::span<double> out,
+                        Program program) const {
+    std::size_t pos = 0;
+    if (out.size() >= 64) {
+      pos = neon_blocks<Wide, 4>(rows, width, out, program);
+    }
+    if (out.size() - pos >= 32) {
+      pos += neon_blocks<Wide, 2>(rows.subspan(pos * width), width,
+                                  out.subspan(pos), program);
+    }
+    if (out.size() - pos >= kMinRowsNeon) {
+      pos += neon_blocks<Wide, 1>(rows.subspan(pos * width), width,
+                                  out.subspan(pos), program);
     }
     return pos;
   }

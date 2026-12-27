@@ -25,6 +25,17 @@ case "${VARIANT}" in
                -R "^((${SSE2_PATTERN})\.|tree_tests\.(Forest256|OrdinalForest256|TreeSimdMicro|TreeUnpackingTest\.))"
                --no-tests=error --output-on-failure)
     ;;
+  arm64)
+    BUILD_DIR="${ROOT_DIR}/build/coverage-arm64"
+    CONFIGURE_ARGS+=(-B "${BUILD_DIR}" -DPIXIE_CPU_PROFILE=)
+    ARM64_SUITES=(decision_tree_tests)
+    ARM64_PATTERN="$(IFS='|'; printf '%s' "${ARM64_SUITES[*]}")"
+    BUILD_ARGS=("${BUILD_DIR}" --target "${ARM64_SUITES[@]}")
+    TEST_ARGS=(--test-dir "${BUILD_DIR}" -C Debug
+               -LE '^heavy$'
+               -R "^(${ARM64_PATTERN})\."
+               --no-tests=error --output-on-failure)
+    ;;
   *)
     echo "Unknown coverage variant: ${VARIANT}" >&2
     exit 2

@@ -12,6 +12,8 @@
 
 #if defined(__AVX2__) || defined(__AVX512BW__)
 #include <immintrin.h>
+#elif defined(__aarch64__) && defined(__ARM_NEON)
+#include <arm_neon.h>
 #endif
 
 #include "pixie/decision_tree/detail/bottom_up.h"
@@ -276,12 +278,22 @@ class PackedBottomForest {
         rows.size() != count * width) {
       throw std::invalid_argument("Invalid packed bottom-up batch dimensions");
     }
-    if (!steps_.empty() && count <= 8 && first == 0 && last == roots_.size()) {
-      for (auto& sum : out) {
-        sum = interleaved(rows.first(width));
-        rows = rows.subspan(width);
+    if (!steps_.empty() && first == 0 && last == roots_.size()) {
+#if defined(__aarch64__) && defined(__ARM_NEON)
+      // On wide OoO ARM64 cores, 8-tree top-down interleaving with NEON
+      // HybridSearch quantization beats multi-tile bottom-up on deep trees.
+      if (count >= 16 && steps_.size() >= 128 * roots_.size()) {
+        interleaved_neon_batch(rows, count, width, out);
+        return;
       }
-      return;
+#endif
+      if (count <= 8) {
+        for (auto& sum : out) {
+          sum = interleaved(rows.first(width));
+          rows = rows.subspan(width);
+        }
+        return;
+      }
     }
     std::fill(out.begin(), out.end(), 0.0);
     if (first == last) {
@@ -289,6 +301,16 @@ class PackedBottomForest {
     }
     const auto roots = std::span(roots_).subspan(first, last - first);
     if (core_.hierarchical_) {
+      if (count < 4) {
+        typename Core::Plane bins[Core::kPlanes];
+        for (std::size_t i = 0; i < count; ++i) {
+          core_.encode_planes(rows.data() + i * width, 1, width, bins);
+          for (auto root : roots) {
+            out[i] += payload(root, bins);
+          }
+        }
+        return;
+      }
       core_.hierarchical_blocks(
           rows, width, out, [&](auto select, double* dst, std::uint64_t live) {
             struct Group {
@@ -328,7 +350,16 @@ class PackedBottomForest {
           });
       return;
     }
-#if defined(__AVX2__) || (defined(__AVX512BW__) && defined(__AVX512VBMI__))
+#if defined(__aarch64__) && defined(__ARM_NEON)
+    if (count >= 4) {
+      if (core_.wide_) {
+        blocks_neon<true>(rows, width, out, roots);
+      } else {
+        blocks_neon<false>(rows, width, out, roots);
+      }
+      return;
+    }
+#elif defined(__AVX2__) || (defined(__AVX512BW__) && defined(__AVX512VBMI__))
     if (count >= 4) {
       if (core_.wide_) {
         blocks<true>(rows, width, out, roots);
@@ -348,15 +379,7 @@ class PackedBottomForest {
   }
 
  private:
-  double interleaved(std::span<const T> row) const {
-    // Two copies let NaNs select either child without a per-node branch.
-    unsigned ranks[2 * Core::kColumns];
-    for (std::size_t j = 0; j < core_.columns_.size(); ++j) {
-      const auto& col = core_.columns_[j];
-      const auto rank = col.rank(row[col.source]);
-      ranks[j] = rank > col.cuts.size() ? 0 : rank;
-      ranks[j + Core::kColumns] = rank;
-    }
+  double interleaved_ranks(const unsigned* ranks) const {
     double sum = 0;
     constexpr unsigned lanes = kInterleave;
     for (std::size_t i = 0; i < roots_.size(); i += lanes) {
@@ -387,6 +410,55 @@ class PackedBottomForest {
     }
     return sum;
   }
+
+  double interleaved(std::span<const T> row) const {
+    // Two copies let NaNs select either child without a per-node branch.
+    unsigned ranks[2 * Core::kColumns];
+    for (std::size_t j = 0; j < core_.columns_.size(); ++j) {
+      const auto& col = core_.columns_[j];
+      const auto rank = col.rank(row[col.source]);
+      ranks[j] = rank > col.cuts.size() ? 0 : rank;
+      ranks[j + Core::kColumns] = rank;
+    }
+    return interleaved_ranks(ranks);
+  }
+
+#if defined(__aarch64__) && defined(__ARM_NEON)
+  void interleaved_neon_batch(std::span<const T> rows,
+                              std::size_t count,
+                              std::size_t width,
+                              std::span<double> out) const {
+    std::size_t pos = 0;
+    while (count - pos >= 16) {
+      const unsigned chunk = static_cast<unsigned>(
+          std::min<std::size_t>(64, (count - pos) & ~std::size_t{15}));
+      alignas(64) Byte fast_ranks[Core::kColumns][64];
+      for (std::size_t j = 0; j < core_.columns_.size(); ++j) {
+        const auto& col = core_.columns_[j];
+        if (!col.search.empty()) {
+          col.search.encode_n(rows.data() + pos * width + col.source, width,
+                              fast_ranks[j], chunk);
+        }
+      }
+      for (unsigned r = 0; r < chunk; ++r) {
+        unsigned ranks[2 * Core::kColumns];
+        const auto* row = rows.data() + (pos + r) * width;
+        for (std::size_t j = 0; j < core_.columns_.size(); ++j) {
+          const auto& col = core_.columns_[j];
+          const unsigned rank =
+              col.search.empty() ? col.rank(row[col.source]) : fast_ranks[j][r];
+          ranks[j] = rank > col.cuts.size() ? 0 : rank;
+          ranks[j + Core::kColumns] = rank;
+        }
+        out[pos + r] = interleaved_ranks(ranks);
+      }
+      pos += chunk;
+    }
+    for (; pos < count; ++pos) {
+      out[pos] = interleaved(rows.subspan(pos * width, width));
+    }
+  }
+#endif
 
   template <class Rank>
   double payload(std::size_t index, const Rank* ranks) const {
@@ -583,6 +655,138 @@ class PackedBottomForest {
       }
       if (lanes < kRows) {
         std::copy_n(tail, lanes, out.data() + pos);
+      }
+    }
+  }
+#endif
+
+#if defined(__aarch64__) && defined(__ARM_NEON)
+  template <bool Wide>
+  void score_neon_cohort(const typename Core::InputNeon (*in_g)[1],
+                         const Byte (*raw_byte)[16],
+                         const Byte (*raw_bit)[16],
+                         uint8x16_t (*slots)[1],
+                         unsigned lanes_g,
+                         double* dst_g,
+                         std::span<const std::size_t> roots) const {
+    struct Group {
+      std::size_t tile;
+      std::uint16_t active;
+    };
+    Group stack[16];
+    const std::uint16_t full_mask =
+        static_cast<std::uint16_t>(0xffffu >> (16 - lanes_g));
+    for (auto root : roots) {
+      unsigned top = 0;
+      stack[top++] = {root, full_mask};
+      while (top) {
+        const auto [index, active] = stack[--top];
+        const auto& tile = tiles_[index];
+        const auto& tree = core_.trees_[index];
+        const auto* ops = core_.ops_.data() + tile.op;
+        core_.template select_neon<Wide, 1>(ops, tree.count, in_g, slots);
+        const uint8x16_t ids =
+            slots[tree.count ? kLeaves + tree.count - 1 : 0][0];
+        std::uint16_t next = 0;
+        if (tile.children) {
+          next = active & detail::cohort::NeonMoveMask16(
+                              vcltq_u8(ids, vdupq_n_u8(tile.children)));
+        }
+        const std::uint16_t terminal = active ^ next;
+        if (terminal) {
+          Core::template add_neon<true>(ids, tree.values, dst_g, terminal);
+        }
+        if (next) {
+          Byte exits[16];
+          vst1q_u8(exits, ids);
+          while (next) {
+            const unsigned first_lane = std::countr_zero(next);
+            const Byte child = exits[first_lane];
+            const std::uint16_t group =
+                next & detail::cohort::NeonMoveMask16(
+                           vceqq_u8(ids, vdupq_n_u8(child)));
+            next ^= group;
+            if ((group & (group - 1)) == 0) {
+              // Lone active sample in continuation subtree: walk directly.
+              std::size_t cur = tile.first_child + child;
+              for (;;) {
+                const auto& ctile = tiles_[cur];
+                const auto& ctree = core_.trees_[cur];
+                const auto* cops = core_.ops_.data() + ctile.op;
+                unsigned cid = kLeaves + ctree.count - 1;
+                while (cid >= kLeaves) {
+                  const auto& cop = cops[cid - kLeaves];
+                  const unsigned col_idx = cop.index();
+                  const bool go_left =
+                      (core_.pool_[cop.offset() +
+                                   raw_byte[col_idx][first_lane]] &
+                       raw_bit[col_idx][first_lane]) != 0;
+                  cid = go_left ? cop.left : cop.right;
+                }
+                if (cid >= ctile.children) {
+                  dst_g[first_lane] += ctree.values[cid];
+                  break;
+                }
+                cur = ctile.first_child + cid;
+              }
+            } else {
+              stack[top++] = {tile.first_child + child, group};
+            }
+          }
+        }
+      }
+    }
+  }
+
+  template <bool Wide>
+  void blocks_neon(std::span<const T> rows,
+                   std::size_t width,
+                   std::span<double> out,
+                   std::span<const std::size_t> roots) const {
+    uint8x16_t slots[2 * kLeaves - 1][1];
+    for (unsigned i = 0; i < kLeaves; ++i) {
+      slots[i][0] = vdupq_n_u8(static_cast<Byte>(i));
+    }
+    typename Core::InputNeon input4[Core::kColumns][4];
+    typename Core::InputNeon in_g[Core::kColumns][1];
+    alignas(16) Byte raw_byte[Core::kColumns][16];
+    alignas(16) Byte raw_bit[Core::kColumns][16];
+
+    std::size_t pos = 0;
+    // Encode features in 64-row blocks to amortize HybridSearch, then score
+    // in 16-row cohorts to minimize sparse continuation-tile waste.
+    for (; out.size() - pos >= 64; pos += 64) {
+      for (std::size_t j = 0; j < core_.columns_.size(); ++j) {
+        const auto& col = core_.columns_[j];
+        Core::template encode_neon_groups<4>(
+            col, rows.data() + pos * width + col.source, width, 64, input4[j]);
+      }
+      for (unsigned g = 0; g < 4; ++g) {
+        for (std::size_t j = 0; j < core_.columns_.size(); ++j) {
+          in_g[j][0] = input4[j][g];
+          vst1q_u8(raw_byte[j], in_g[j][0].byte);
+          vst1q_u8(raw_bit[j], in_g[j][0].bit);
+        }
+        score_neon_cohort<Wide>(in_g, raw_byte, raw_bit, slots, 16,
+                                out.data() + pos + 16 * g, roots);
+      }
+    }
+    for (; pos < out.size(); pos += 16) {
+      const unsigned lanes = std::min<std::size_t>(16, out.size() - pos);
+      double tail[16]{};
+      double* dst = lanes == 16 ? out.data() + pos : tail;
+      for (std::size_t j = 0; j < core_.columns_.size(); ++j) {
+        const auto& col = core_.columns_[j];
+        Core::template encode_neon_groups<1>(
+            col, rows.data() + pos * width + col.source, width, lanes, in_g[j]);
+        vst1q_u8(raw_byte[j], in_g[j][0].byte);
+        vst1q_u8(raw_bit[j], in_g[j][0].bit);
+      }
+      score_neon_cohort<Wide>(in_g, raw_byte, raw_bit, slots, lanes, dst,
+                              roots);
+      if (lanes < 16) {
+        std::copy_n(tail, lanes, out.data() + pos);
+        break;
       }
     }
   }

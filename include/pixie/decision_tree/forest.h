@@ -261,6 +261,10 @@ class DecisionForest final
             std::span<double> out) const {
 #if defined(__AVX512BW__)
     constexpr std::size_t batch = 64;
+#elif defined(__aarch64__) && defined(__ARM_NEON)
+    const std::size_t batch = packed_->hierarchical() || width_ < 8
+                                  ? SIZE_MAX
+                                  : (width_ <= 12 ? 64 : 16);
 #elif defined(__AVX2__)
     // AVX2 digit comparisons and category probes cost more than combining
     // precomputed path masks, even when all sample lanes are occupied.

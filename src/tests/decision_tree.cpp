@@ -500,5 +500,74 @@ TYPED_TEST(ForestTest, BottomUpNumericalCuts) {
   }
 }
 
+TYPED_TEST(ForestTest, DeepInterleavedAndNarrowContinuations) {
+  using T = TypeParam;
+  // Narrow (<32 bins) three-tile spine: one sample per 16-row cohort walks
+  // through two continuation tiles while peers exit in the root tile.
+  {
+    std::vector<std::vector<MixedSplit<T>>> trees(2);
+    std::vector<std::vector<double>> values(2);
+    for (int i = 0; i < 65; ++i) {
+      trees[0].push_back(
+          {{0, T(i % 16), ~i, i == 64 ? ~65 : i + 1, false, bool(i & 1)}, {}});
+      values[0].push_back(i + 0.5);
+    }
+    values[0].push_back(65.5);
+    trees[1].push_back({{0, T(4), -1, -2}, {}});
+    values[1] = {10.0, 20.0};
+
+    constexpr std::size_t count = 83;
+    std::vector<T> rows(count);
+    for (std::size_t i = 0; i < count; ++i) {
+      rows[i] = i % 16 == 5   ? T(100)
+                : i % 16 == 9 ? std::numeric_limits<T>::quiet_NaN()
+                              : T(-1);
+    }
+    const PackedBottomForest<T> packed(trees, values);
+    std::vector<double> out(count, NAN);
+    packed.evaluate(rows, count, 1, out);
+    for (std::size_t i = 0; i < count; ++i) {
+      ASSERT_EQ(out[i], SourceScore<T>(trees, values, {&rows[i], 1})) << i;
+    }
+  }
+
+  // Eight deep numerical trees (>=128 splits/tree) with short-batch index:
+  // column 0 uses HybridSearch (<=254 cuts); column 1 exceeds 254 cuts.
+  {
+    std::vector<std::vector<MixedSplit<T>>> trees(8);
+    std::vector<std::vector<double>> values(8);
+    for (int t = 0; t < 8; ++t) {
+      for (int i = 0; i < 130; ++i) {
+        const unsigned col = (i + t) % 2;
+        const T cut = col == 0 ? T(i % 24) : T(t * 32 + (i % 32));
+        trees[t].push_back(
+            {{col, cut, ~i, i == 129 ? ~130 : i + 1, bool(i & 1), bool(t & 1)},
+             {}});
+        values[t].push_back(0.25 * (t + 1) * (i + 1));
+      }
+      values[t].push_back(-3.5 * (t + 1));
+    }
+    PackedBottomForest<T> packed(trees, values);
+    packed.index_short_batches();
+    constexpr std::size_t count = 85;
+    std::vector<T> rows(count * 2);
+    for (std::size_t i = 0; i < count; ++i) {
+      rows[2 * i] = i % 17 == 0 ? std::numeric_limits<T>::quiet_NaN()
+                                : T(int(i % 30) - 2);
+      rows[2 * i + 1] =
+          i % 19 == 0 ? std::numeric_limits<T>::quiet_NaN() : T((i * 11) % 260);
+    }
+    for (std::size_t n : {7, 20, 85}) {
+      std::vector<double> out(n, NAN);
+      packed.evaluate(std::span(rows).first(2 * n), n, 2, out);
+      for (std::size_t i = 0; i < n; ++i) {
+        const auto row = std::span(rows).subspan(2 * i, 2);
+        ASSERT_EQ(out[i], SourceScore<T>(trees, values, row))
+            << "n=" << n << " row=" << i;
+      }
+    }
+  }
+}
+
 }  // namespace
 }  // namespace pixie::decision_tree::detail

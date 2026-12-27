@@ -12,6 +12,8 @@
 
 #if defined(__AVX512BW__) || defined(__AVX2__) || defined(__SSE2__)
 #include <immintrin.h>
+#elif defined(__aarch64__) && defined(__ARM_NEON)
+#include <arm_neon.h>
 #endif
 
 namespace pixie::decision_tree::detail::cohort {
@@ -104,7 +106,18 @@ struct Comparison {
   Mask greater, equal, maximal;
 };
 
-#if !defined(__AVX512BW__) && (defined(__AVX2__) || defined(__SSE2__))
+#if defined(__aarch64__) && defined(__ARM_NEON)
+inline std::uint16_t NeonMoveMask16(uint8x16_t v) {
+  static constexpr Byte kBits[8] = {1, 2, 4, 8, 16, 32, 64, 128};
+  const uint8x8_t w = vld1_u8(kBits);
+  const std::uint16_t lo = vaddv_u8(vand_u8(vget_low_u8(v), w));
+  const std::uint16_t hi = vaddv_u8(vand_u8(vget_high_u8(v), w));
+  return lo | static_cast<std::uint16_t>(hi << 8);
+}
+#endif
+
+#if !defined(__AVX512BW__) && (defined(__AVX2__) || defined(__SSE2__) || \
+                               (defined(__aarch64__) && defined(__ARM_NEON)))
 struct ByteLanes {
 #if defined(__AVX2__)
   __m256i value;
@@ -119,7 +132,7 @@ struct ByteLanes {
     return equal({_mm256_min_epu8(value, b.value)});
   }
   Mask mask() const { return unsigned(_mm256_movemask_epi8(value)); }
-#else
+#elif defined(__SSE2__)
   __m128i value;
   static ByteLanes Load(const Byte* data) {
     return {_mm_loadu_si128(reinterpret_cast<const __m128i*>(data))};
@@ -132,6 +145,13 @@ struct ByteLanes {
     return equal({_mm_min_epu8(value, b.value)});
   }
   Mask mask() const { return unsigned(_mm_movemask_epi8(value)); }
+#else
+  uint8x16_t value;
+  static ByteLanes Load(const Byte* data) { return {vld1q_u8(data)}; }
+  static ByteLanes Broadcast(Byte b) { return {vdupq_n_u8(b)}; }
+  ByteLanes equal(ByteLanes b) const { return {vceqq_u8(value, b.value)}; }
+  ByteLanes at_most(ByteLanes b) const { return {vcleq_u8(value, b.value)}; }
+  Mask mask() const { return NeonMoveMask16(value); }
 #endif
 };
 #endif
@@ -142,6 +162,11 @@ inline Comparison Compare(const Byte* data, Byte cut) {
   auto y = _mm512_set1_epi8(cut);
   return {_mm512_cmpgt_epu8_mask(x, y), _mm512_cmpeq_epi8_mask(x, y),
           _mm512_cmpeq_epi8_mask(x, _mm512_set1_epi8(-1))};
+#elif defined(__aarch64__) && defined(__ARM_NEON)
+  const uint8x16_t x = vld1q_u8(data);
+  const uint8x16_t y = vdupq_n_u8(cut);
+  return {NeonMoveMask16(vcgtq_u8(x, y)), NeonMoveMask16(vceqq_u8(x, y)),
+          NeonMoveMask16(vceqq_u8(x, vdupq_n_u8(255)))};
 #elif defined(__AVX2__) || defined(__SSE2__)
   auto x = ByteLanes::Load(data);
   auto y = ByteLanes::Broadcast(cut);
@@ -211,6 +236,24 @@ struct ExitIds {
 
   Mask matches(Byte e) const {
     return unsigned(_mm_movemask_epi8(_mm_cmpeq_epi8(ids, _mm_set1_epi8(e))));
+  }
+#elif defined(__aarch64__) && defined(__ARM_NEON)
+  uint8x16_t ids;
+
+  static ExitIds Broadcast(Byte e) { return {vdupq_n_u8(e)}; }
+
+  static ExitIds Blend(Mask right, ExitIds a, ExitIds b) {
+    const uint8x16_t bytes =
+        vcombine_u8(vdup_n_u8(static_cast<Byte>(right & 0xff)),
+                    vdup_n_u8(static_cast<Byte>((right >> 8) & 0xff)));
+    static constexpr Byte kBits[16] = {1, 2, 4, 8, 16, 32, 64, 128,
+                                       1, 2, 4, 8, 16, 32, 64, 128};
+    const uint8x16_t select = vtstq_u8(bytes, vld1q_u8(kBits));
+    return {vbslq_u8(select, b.ids, a.ids)};
+  }
+
+  Mask matches(Byte e) const {
+    return NeonMoveMask16(vceqq_u8(ids, vdupq_n_u8(e)));
   }
 #else
   std::array<Byte, lanes> ids;
@@ -288,7 +331,8 @@ struct Predicate {
       }
       return result;
     }
-#if !defined(__AVX512BW__) && (defined(__AVX2__) || defined(__SSE2__))
+#if !defined(__AVX512BW__) && (defined(__AVX2__) || defined(__SSE2__) || \
+                               (defined(__aarch64__) && defined(__ARM_NEON)))
     if (!digits) {
       return 0;
     }
