@@ -18,6 +18,7 @@
 - **Range min-max tree**: fundamental primitive for excess queries, i.e. $E[k]=2\sum_{i=0}^kB[i]-k$, the main query is to find the first position after $j$ where $E[i]=t$ for some target value $t$, it is in general on par with [SDSL](https://github.com/simongog/sdsl-lite/blob/master/include/sdsl/bp_support_sada.hpp)'s implementation 
 - **Rooted ordered trees**: `pixie::tree` provides BP, DFUDS, LOUDS and ForestCover with a common navigation and endpoint-path API. See the [tree guide](include/pixie/tree/README.md) and [traversal benchmarks](https://malkovsky.github.io/pixie/benchmarks_trees.html).
 - **Wavelet tree**, i.e. static structure that supposts rank/select on arbitrary finite alphabets, supports building a Huffman archieve with $\mathcal{O}(\ell\log \sigma)$ extraction of arbitrary segment with length $\ell$ over an alphabet of size $\sigma$.
+- **LZ-End text indexes**: native parsing, byte/range/line extraction, serializable owners and mapped read-only views. See the [API contract](include/pixie/lzend.h), [implementations](include/pixie/lzend/implementations.h), and [benchmark results](src/docs/lzend_benchmark_results.md).
 - Succinct **cartesian tree** and a state of the art solution to static **RMQ** (array is immutable, queries are not known in advance).
 - Several classes to work with **permutations** and **permutable sequences** supporting fast cyclic shift operations, as an example `pixie::SortedPermutableSequence` provides the same functionality as `std::multiset` with almost the same performance while having much less overhead due to flat structure and supporting $\mathcal{O}(\log n)$ cyclic shifts. 
 
@@ -118,6 +119,7 @@ byte, seven zero bytes and a little-endian 64-bit length including the header.
 | Baseline and compressed rank/select metadata | `PXRSBASE`, `PXRSCOMP` |
 | RmM B-tree and Cartesian hybrid B-tree RMQ | `PXRMMBTR`, `PXCHBRMQ` |
 | Wavelet tree and file archive | `PXWVTREE`, `PXARCHIV` |
+| LZ-End and Elias–Fano vectors | `PXLZENDI`, `PXELIASV` |
 
 Typed readers also accept artifacts written by core v1.0.0. The common header
 uses format version 2 for `PXINTVEC` and `PXPERMUT`, and version 1 for the

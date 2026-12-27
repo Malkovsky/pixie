@@ -231,17 +231,25 @@ void BM_PackedCopy(benchmark::State& state) {
   state.SetItemsProcessed(state.iterations() * kCopyCount);
 }
 
-template <bool View, bool Upper>
+template <bool View, bool Upper, bool EliasFano = false>
 void BM_MonotoneBound(benchmark::State& state) {
   const std::size_t size = static_cast<std::size_t>(state.range(0));
   const auto values = make_values(size, selected_dataset(state));
-  const pixie::PackedMonotoneIntegerVector<> owner{
-      pixie::PackedIntegerVector<>(values)};
+  const auto owner = [&] {
+    if constexpr (EliasFano) {
+      return pixie::EliasFanoIntegerVector<>(values);
+    } else {
+      return pixie::PackedMonotoneIntegerVector<>(
+          pixie::PackedIntegerVector<>(values));
+    }
+  }();
   const auto serialized = serialize_to_vector(owner);
   const pixie::AlignedStorage artifact(serialized);
   pixie::BinaryReader reader(artifact.as_bytes());
-  const auto view =
-      pixie::PackedMonotoneIntegerVectorView<>::deserialize(reader);
+  using ViewType =
+      std::conditional_t<EliasFano, pixie::EliasFanoIntegerVectorView<>,
+                         pixie::PackedMonotoneIntegerVectorView<>>;
+  const auto view = ViewType::deserialize(reader);
   std::vector<std::uint64_t> queries(kQueryCount);
   for (std::size_t i = 0; i < queries.size(); ++i) {
     const std::uint64_t value = values[splitmix64(i + 991) % size];
@@ -324,6 +332,27 @@ void register_benchmarks() {
   for (const std::size_t size : bound_sizes) {
     for (const Dataset dataset : kMonotoneDatasets) {
       const std::string suffix = std::string("/") + dataset_name(dataset);
+      configure(
+          benchmark::RegisterBenchmark(
+              ("integer_vector/elias_fano_lower_bound_owner" + suffix).c_str(),
+              &BM_MonotoneBound<false, false, true>),
+          size, dataset, benchmark::kNanosecond);
+      configure(
+          benchmark::RegisterBenchmark(
+              ("integer_vector/elias_fano_lower_bound_view" + suffix).c_str(),
+              &BM_MonotoneBound<true, false, true>),
+          size, dataset, benchmark::kNanosecond);
+      configure(
+          benchmark::RegisterBenchmark(
+              ("integer_vector/elias_fano_upper_bound_owner" + suffix).c_str(),
+              &BM_MonotoneBound<false, true, true>),
+          size, dataset, benchmark::kNanosecond);
+      configure(
+          benchmark::RegisterBenchmark(
+              ("integer_vector/elias_fano_upper_bound_view" + suffix).c_str(),
+              &BM_MonotoneBound<true, true, true>),
+          size, dataset, benchmark::kNanosecond);
+
       configure(benchmark::RegisterBenchmark(
                     ("integer_vector/lower_bound_owner" + suffix).c_str(),
                     &BM_MonotoneBound<false, false>),

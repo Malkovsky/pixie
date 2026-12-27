@@ -17,6 +17,8 @@ Current library families are:
 - rooted-tree encodings (LOUDS, balanced parentheses, DFUDS, and ForestCover);
 - aligned owning storage, read-only storage views, and mapped-file resources;
 - storage-backed wavelet-tree indexes;
+- native LZ-End parsing and serialized text indexes with protected line/entry
+  boundaries, plain or Huffman extensions, and bitvector or Elias–Fano phrase ends;
 - decision tree inference for general and oblivious forests (`decision_tree`).
 
 Planned additions include FM-indexes, compressed suffix arrays, and other
@@ -99,7 +101,7 @@ behavior is not automatically a long-term compatibility commitment.
 Public data-structure families use CRTP contracts. The current contracts are
 `IntegerVectorBase`, `MonotoneIntegerVectorBase`, `RankSelectBase`, `RmMBase`,
 `pixie::rmq::RmqBase`, `pixie::tree::TreeBase`, `StorageBase`, `WaveletTreeBase`,
-`PermutationBase`, and `PermutableSequenceBase`. The latter two keep separate
+`LzEndBase`, `PermutationBase`, and `PermutableSequenceBase`. The latter two keep separate
 contracts in `permutation.h` and `permutable_sequence.h`, with concrete
 `Permutation` and `PermutableSequence` types in `permutations/permutation.h` and
 `permutations/sequence.h`. Their benchmark catalogs are
@@ -319,7 +321,8 @@ run them in another build. Plain CTest runs both sets.
 
 The registered test executables are `bit_algorithms_unittests`,
 `rank_select_tests`, `benchmark_tests`, `test_rmm`,
-`tree_tests`, `decision_tree_tests`, `wavelet_tree_tests`, `storage_tests`,
+`tree_tests`, `decision_tree_tests`, `wavelet_tree_tests`, `lzend_tests`,
+`storage_tests`,
 `serialization_tests`, `integer_vector_tests`, `excess_positions_tests`,
 `excess_record_lows_tests`, `rmq_tests`, `permutation_tests`,
 `permutable_sequence_tests`, `sorted_sequence_tests`, and `bit_sequence_tests`.

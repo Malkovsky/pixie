@@ -24,6 +24,8 @@ enum class ArtifactKind : uint64_t {
   kCompressedRankSelect = detail::artifact_tag("PXRSCOMP"),
   kRmMBTree = detail::artifact_tag("PXRMMBTR"),
   kArchive = detail::artifact_tag("PXARCHIV"),
+  kLzEnd = detail::artifact_tag("PXLZENDI"),
+  kEliasFanoVector = detail::artifact_tag("PXELIASV"),
   kBPTree = detail::artifact_tag("PXBPTREE"),
   kLOUDSTree = detail::artifact_tag("PXLOTREE"),
   kDFUDSTree = detail::artifact_tag("PXDFTREE"),
@@ -50,6 +52,8 @@ inline ArtifactHeader inspect_artifact(BinaryReader reader) {
     case ArtifactKind::kCompressedRankSelect:
     case ArtifactKind::kRmMBTree:
     case ArtifactKind::kArchive:
+    case ArtifactKind::kLzEnd:
+    case ArtifactKind::kEliasFanoVector:
     case ArtifactKind::kBPTree:
     case ArtifactKind::kLOUDSTree:
     case ArtifactKind::kDFUDSTree:

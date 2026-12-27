@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include <pixie/integer_vector/elias_fano.h>
 #include <pixie/integer_vector/packed_monotone.h>
 #include <pixie/io/file_output_sink.h>
 #include <pixie/io/mapped_file.h>
@@ -649,6 +650,154 @@ TEST(IntegerVectorSerializationTest, MappedViewRetainsMappedPayload) {
   std::filesystem::remove(path);
   EXPECT_TRUE(reader.empty());
   check_monotone_queries(view, values);
+}
+
+struct PackedMonotoneCase {
+  using Vector = pixie::PackedMonotoneIntegerVector<>;
+  static VectorHolder<Vector> make(std::span<const std::uint64_t> values) {
+    return {nullptr, Vector(pixie::PackedIntegerVector<>(values))};
+  }
+};
+struct EliasFanoCase {
+  using Vector = pixie::EliasFanoIntegerVector<>;
+  static VectorHolder<Vector> make(std::span<const std::uint64_t> values) {
+    return {nullptr, Vector(values)};
+  }
+};
+static_assert(!std::is_copy_constructible_v<pixie::EliasFanoIntegerVector<>>);
+static_assert(
+    std::is_copy_constructible_v<pixie::EliasFanoIntegerVectorView<>>);
+template <class OwnerCase, class View>
+struct MonotoneViewCase {
+  static VectorHolder<View> make(std::span<const std::uint64_t> values) {
+    const auto owner = OwnerCase::make(values);
+    auto backing = std::make_shared<pixie::AlignedStorage>(
+        serialize_to_bytes(owner.vector));
+    pixie::BinaryReader reader(backing->as_bytes());
+    auto view =
+        View::deserialize(reader, pixie::DeserializationValidation::kFull);
+    return {std::move(backing), std::move(view)};
+  }
+};
+template <class Case>
+class MonotoneSpecification : public ::testing::Test {};
+using MonotoneCases = ::testing::Types<
+    PackedMonotoneCase,
+    EliasFanoCase,
+    MonotoneViewCase<PackedMonotoneCase,
+                     pixie::PackedMonotoneIntegerVectorView<>>,
+    MonotoneViewCase<EliasFanoCase, pixie::EliasFanoIntegerVectorView<>>>;
+TYPED_TEST_SUITE(MonotoneSpecification, MonotoneCases);
+
+TYPED_TEST(MonotoneSpecification, AccessCopiesAndBoundsMatchReference) {
+  std::vector<std::vector<std::uint64_t>> cases = {
+      {},
+      {0},
+      {7},
+      {0, 0, 0},
+      {7, 7, 7},
+      {0, 1, 1, 2, 7, 7, 8},
+      {std::numeric_limits<std::uint64_t>::max()},
+      {0, 1000, 1000000, std::numeric_limits<std::uint64_t>::max()}};
+  std::mt19937_64 random(42);
+  for (std::size_t step : {1u, 17u, 65536u}) {
+    std::vector<std::uint64_t> values(1025);
+    for (std::size_t i = 1; i < values.size(); ++i) {
+      values[i] = values[i - 1] + random() % step;
+    }
+    cases.push_back(std::move(values));
+  }
+  for (const auto& values : cases) {
+    const auto result = TypeParam::make(values);
+    const auto& owner = result.vector;
+    EXPECT_EQ(owner.size(), values.size());
+    check_monotone_queries(owner, values);
+    std::vector<std::uint64_t> copied(values.size());
+    owner.copy_to(0, copied);
+    EXPECT_EQ(copied, values);
+    EXPECT_THROW((void)owner.at(values.size()), std::out_of_range);
+    for (std::size_t i = 0; i < values.size(); ++i) {
+      EXPECT_EQ(owner[i], values[i]);
+      for (const auto probe : {values[i], values[i] == 0 ? 0 : values[i] - 1}) {
+        EXPECT_EQ(owner.lower_bound_index(probe),
+                  static_cast<std::size_t>(
+                      std::lower_bound(values.begin(), values.end(), probe) -
+                      values.begin()));
+        EXPECT_EQ(owner.upper_bound_index(probe),
+                  static_cast<std::size_t>(
+                      std::upper_bound(values.begin(), values.end(), probe) -
+                      values.begin()));
+      }
+    }
+  }
+}
+
+TEST(EliasFanoTest, DefaultEmptyAndFullSuperblockSelect) {
+  const pixie::EliasFanoIntegerVector<> empty;
+  const auto artifact = serialize_to_bytes(empty);
+  pixie::BinaryReader reader(artifact);
+  EXPECT_TRUE(pixie::EliasFanoIntegerVectorView<>::deserialize(reader).empty());
+  const std::vector<std::uint64_t> zeros(65536);
+  const pixie::EliasFanoIntegerVector<> owner(zeros);
+  EXPECT_EQ(owner[65535], 0u);
+  EXPECT_EQ(owner.lower_bound_index(0), 0u);
+  EXPECT_EQ(owner.upper_bound_index(0), zeros.size());
+  const auto bytes = serialize_to_bytes(owner);
+  pixie::BinaryReader view_reader(bytes);
+  const auto view = pixie::EliasFanoIntegerVectorView<>::deserialize(
+      view_reader, pixie::DeserializationValidation::kFull);
+  EXPECT_EQ(view[65535], 0u);
+  EXPECT_EQ(view.upper_bound_index(0), zeros.size());
+}
+
+TEST(EliasFanoTest, OwnerAndViewRoundTripAndRejectMalformedArtifacts) {
+  for (const auto& values : std::vector<std::vector<std::uint64_t>>{
+           {},
+           {0},
+           {7, 7, 7},
+           {0, 1, 17, 65536, std::numeric_limits<std::uint64_t>::max()}}) {
+    const pixie::EliasFanoIntegerVector<> owner(values);
+    const auto bytes = serialize_to_bytes(owner);
+    pixie::BinaryReader reader(bytes);
+    auto view = pixie::EliasFanoIntegerVectorView<>::deserialize(
+        reader, pixie::DeserializationValidation::kFull);
+    EXPECT_TRUE(reader.empty());
+    check_monotone_queries(view, values);
+    EXPECT_EQ(serialize_to_bytes(view), bytes);
+    pixie::BinaryReader owner_reader(bytes);
+    auto restored = pixie::EliasFanoIntegerVector<>::deserialize(
+        owner_reader, pixie::DeserializationValidation::kFull);
+    auto moved = std::move(restored);
+    for (std::size_t i = 0; i < values.size(); ++i) {
+      EXPECT_EQ(moved[i], values[i]);
+    }
+    for (std::size_t length = 0; length < bytes.size(); ++length) {
+      pixie::BinaryReader truncated(
+          std::span<const std::byte>(bytes).first(length));
+      EXPECT_THROW(
+          (void)pixie::EliasFanoIntegerVectorView<>::deserialize(truncated),
+          std::exception);
+      EXPECT_EQ(truncated.position(), 0u);
+    }
+    for (const auto offset : {8u, 12u, 24u, 32u, 40u}) {
+      auto bad = bytes;
+      overwrite_little_endian(std::span<std::byte>(bad), offset,
+                              std::numeric_limits<std::uint64_t>::max());
+      if (bad == bytes) {
+        overwrite_little_endian(std::span<std::byte>(bad), offset,
+                                std::uint64_t{0});
+      }
+      SCOPED_TRACE(offset);
+      pixie::BinaryReader malformed(bad);
+      EXPECT_THROW(
+          (void)pixie::EliasFanoIntegerVectorView<>::deserialize(malformed),
+          std::exception);
+      EXPECT_EQ(malformed.position(), 0u);
+    }
+  }
+  const std::array<std::uint64_t, 3> decreasing{1, 3, 2};
+  EXPECT_THROW((void)pixie::EliasFanoIntegerVector<>(decreasing),
+               std::invalid_argument);
 }
 
 }  // namespace

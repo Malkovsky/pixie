@@ -11,6 +11,7 @@
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
+#include <stdexcept>
 #include <vector>
 
 namespace pixie {
@@ -65,6 +66,32 @@ class WaveletTreeBase {
    */
   std::size_t select(Symbol symbol, std::size_t rank) const {
     return impl().select_impl(symbol, rank);
+  }
+
+  /**
+   * @brief Return the symbol at a zero-based position in `[0, size())`.
+   * @details `Impl::access_impl(position)` returns the original symbol at a
+   * valid position without reconstructing the sequence.
+   * @throws std::out_of_range if @p position is outside the sequence.
+   */
+  Symbol access(std::size_t position) const {
+    if (position >= size()) {
+      throw std::out_of_range("Wavelet-tree position is out of range");
+    }
+    return impl().access_impl(position);
+  }
+
+  /**
+   * @brief Return inline bytes plus owned allocations, excluding borrowed data.
+   * @details The optional `Impl::memory_usage_bytes_impl()` includes owned
+   * topology, bitvectors, and query directories.
+   */
+  std::size_t memory_usage_bytes() const
+    requires requires(const Impl& value) {
+      { value.memory_usage_bytes_impl() } -> std::convertible_to<std::size_t>;
+    }
+  {
+    return impl().memory_usage_bytes_impl();
   }
 
   /**

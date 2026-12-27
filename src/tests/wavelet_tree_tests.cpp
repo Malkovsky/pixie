@@ -980,3 +980,35 @@ TEST(WaveletTreeTest,
   overwrite_u64(wrong_root_length, layout.data_size, data.size() + 1);
   expect_rejected(std::move(wrong_root_length));
 }
+
+TEST(WaveletTreeTest, CheckedAccessMatchesStandardAndHuffmanOwnersAndViews) {
+  std::mt19937_64 random(239);
+  for (const auto shape : {pixie::WaveletTreeBuildType::Standard,
+                           pixie::WaveletTreeBuildType::Huffman}) {
+    for (const std::size_t alphabet : {0u, 1u, 2u, 17u, 256u}) {
+      std::vector<std::uint8_t> data(alphabet == 0 ? 0 : 2051);
+      for (auto& symbol : data) {
+        symbol = static_cast<std::uint8_t>(random() % alphabet);
+      }
+      if (alphabet == 17) {
+        std::fill(data.begin(), data.end(), std::uint8_t{7});
+      }
+      const pixie::WaveletTree<std::uint8_t> owner(alphabet, data, shape);
+      pixie::VectorOutputSink sink;
+      pixie::BinaryWriter writer(sink);
+      owner.serialize(writer);
+      writer.finish();
+      const auto bytes = sink.take();
+      pixie::BinaryReader reader(bytes);
+      const auto view = pixie::WaveletTreeView<std::uint8_t>::deserialize(
+          reader, pixie::DeserializationValidation::kFull);
+      ASSERT_TRUE(reader.empty());
+      for (std::size_t p = 0; p < data.size(); ++p) {
+        EXPECT_EQ(owner.access(p), data[p]);
+        EXPECT_EQ(view.access(p), data[p]);
+      }
+      EXPECT_THROW(owner.access(data.size()), std::out_of_range);
+      EXPECT_THROW(view.access(data.size()), std::out_of_range);
+    }
+  }
+}
