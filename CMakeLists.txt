@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.18)
+cmake_minimum_required(VERSION 3.25)
 project(pixie VERSION 1.2.0)
 
 set(PIXIE_IS_TOP_LEVEL OFF)
@@ -46,12 +46,25 @@ option(PIXIE_BENCHMARKS "Build benchmarks" OFF)
 option(PIXIE_THIRD_PARTY_BACKENDS "Build optional third-party backend integrations" OFF)
 option(PIXIE_DIAGNOSTICS "Include diagnostic logs" OFF)
 option(PIXIE_DOCS "Build Doxygen documentation" OFF)
+option(PIXIE_COMPILER_CACHE "Automatically use sccache or ccache for Pixie builds" ${PIXIE_IS_TOP_LEVEL})
+
+if (PIXIE_IS_TOP_LEVEL AND PIXIE_COMPILER_CACHE)
+    find_program(_pixie_compiler_cache NAMES sccache ccache NO_CACHE)
+    if (_pixie_compiler_cache)
+        foreach (language IN ITEMS C CXX)
+            if (NOT DEFINED CMAKE_${language}_COMPILER_LAUNCHER)
+                # Do not cache automatic choices: disabling discovery or changing
+                # installed tools must take effect on the next configure.
+                set(CMAKE_${language}_COMPILER_LAUNCHER "${_pixie_compiler_cache}")
+                message(STATUS "Pixie ${language} compiler launcher: ${_pixie_compiler_cache}")
+            endif ()
+        endforeach ()
+    else ()
+        message(STATUS "Pixie compiler cache: neither sccache nor ccache found")
+    endif ()
+endif ()
 
 if (PIXIE_THIRD_PARTY_BACKENDS)
-    if (CMAKE_VERSION VERSION_LESS 3.25)
-        message(FATAL_ERROR
-                "PIXIE_THIRD_PARTY_BACKENDS requires CMake 3.25 for pasta::bit_vector")
-    endif ()
     add_compile_definitions(SDSL_SUPPORT)
 endif ()
 

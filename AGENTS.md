@@ -188,8 +188,7 @@ unavoidable external C library dependency.
 ## Technology Stack
 
 - **Language**: C++20 (`std::span`, `std::popcount`, and `<bit>` are required).
-- **Build**: CMake 3.18 or newer. The optional Pasta comparison backend
-  requires CMake 3.25 or newer.
+- **Build**: CMake 3.25 or newer.
 - **Testing**: Google Test 1.17.0, registered with CTest.
 - **Benchmarking**: Google Benchmark 1.9.4.
 - **SIMD**: AVX-512 when available, AVX2 fallback, and scalar fallback.
